@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Android 12+ 系统启动画面：与原生启动图保持一致，避免白屏/黑屏。 -->
+  <style name="MioReelTvTheme" parent="MioReelTvTheme.Base">
+    <item name="android:windowSplashScreenBackground">#0B0D12</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@drawable/icon</item>
+  </style>
+</resources>

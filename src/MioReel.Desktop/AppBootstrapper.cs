@@ -21,8 +21,12 @@ internal static class AppBootstrapper
 {
     public static AppBuilder Configure(AppBuilder builder)
     {
+#if !ANDROID
+        // Android deliberately uses the system CJK font; loading the embedded Inter
+        // collection during cold start would only add work before the first frame.
+        builder = builder.WithInterFont();
+#endif
         return builder
-            .WithInterFont()
             .LogToTrace()
             .UseReactiveUIWithMicrosoftDependencyResolver(
                 services =>

@@ -25,7 +25,9 @@
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <RuntimeIdentifiers>android-arm</RuntimeIdentifiers>
     <AndroidLinkMode>SdkOnly</AndroidLinkMode>
-    <RunAOTCompilation>false</RunAOTCompilation>
+    <!-- 低端电视上 JIT 是冷启动黑屏十几秒的主因；全量 AOT 把启动/首帧路径提前编译。
+         代价是 APK 体积增加约 11 MB。 -->
+    <RunAOTCompilation>true</RunAOTCompilation>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <AndroidCreatePackagePerAbi>false</AndroidCreatePackagePerAbi>
     <ApplicationId>com.mioreel.tv</ApplicationId>

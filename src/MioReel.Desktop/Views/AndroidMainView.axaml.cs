@@ -134,6 +134,26 @@ public partial class AndroidMainView : UserControl
         AttachExploreScrollViewer();
         UpdateExploreColumns();
         QueueExplorePrefetchCheck();
+        DismissSplashAfterFirstFrame();
+    }
+
+    /// <summary>
+    /// 等 Avalonia 真正渲染出首帧后再撤掉原生启动图，避免撤早了又露出黑色 Surface。
+    /// </summary>
+    private void DismissSplashAfterFirstFrame()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel is null)
+                return;
+
+            topLevel.RequestAnimationFrame(_ =>
+                topLevel.RequestAnimationFrame(_ =>
+                    Dispatcher.UIThread.Post(
+                        () => MainActivity.Current?.HideSplashOverlay(),
+                        DispatcherPriority.Loaded)));
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnDetached()
