@@ -15,7 +15,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton<IDramaCatalogService, GatewayDramaCatalogService>();
         services.AddSingleton<IMediaStreamProxyService, LocalMediaProxyService>();
-        services.AddSingleton<IHistoryService, FileHistoryService>();
+        services.AddSingleton<IHistoryService, LiteDbHistoryService>();
         services.AddSingleton<IDownloadService, FileDownloadService>();
         services.AddSingleton<ISettingsService, FileSettingsService>();
         return services;

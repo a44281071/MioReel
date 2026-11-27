@@ -2,10 +2,12 @@ using System.Reflection;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using ReactiveUI.Primitives;
 using Aviora.Presentation.Toasts;
 using MioReel.Core.Abstractions;
 using MioReel.Core.Models;
+using MioReel.Core.Serialization;
 using MioReel.Desktop.ViewModels;
 using MioReel.Infrastructure.Services;
 using MioReel.Infrastructure.Services.MediaProxy;
@@ -15,26 +17,64 @@ Directory.CreateDirectory(root);
 try
 {
     var drama = new DramaItem("series", "测试短剧", "", 3, "", "", ["测试"], "2026", DramaCategory.RealDrama, "#000000", "#FFFFFF");
-    var path = Path.Combine(root, "history.json");
-    var history = new FileHistoryService(path);
-    history.RecordWatch(drama, 2, 35, 42, 120);
-    history = new FileHistoryService(path);
-    Check(history.GetHistory().Single() is { LastEpisodeNo: 2, PositionSeconds: 42, ProgressPercent: 35 }, "历史重启后保留集数、进度和位置");
-    history.RecordWatch(drama, 2, 50, 60, 120);
-    Check(new FileHistoryService(path).GetHistory().Count == 1, "同一短剧更新记录而非重复添加");
-    history.Remove(drama.SeriesId);
-    Check(new FileHistoryService(path).GetHistory().Count == 0, "删除记录持久化");
-    history.RecordWatch(drama, 1, 0);
-    history.Clear();
-    Check(new FileHistoryService(path).GetHistory().Count == 0, "清空记录持久化");
-    File.WriteAllText(path, "{broken");
-    Check(new FileHistoryService(path).GetHistory().Count == 0, "损坏历史文件允许正常启动");
+    var historyDb = Path.Combine(root, "history.db");
+    using (var history = new LiteDbHistoryService(historyDb))
+        history.RecordWatch(drama, 2, 35, 42, 120);
 
-    history = new FileHistoryService(path);
-    history.RecordWatch(drama, 1, 25, 30, 120);
+    using (var history = new LiteDbHistoryService(historyDb))
+    {
+        Check(history.GetHistory().Single() is { LastEpisodeNo: 2, PositionSeconds: 42, ProgressPercent: 35 }, "历史重启后保留集数、进度和位置");
+        history.RecordWatch(drama, 2, 50, 60, 120);
+        Check(history.GetHistory().Count == 1, "同一短剧更新记录而非重复添加");
+        Check(history.GetHistory()[0].ProgressPercent == 50, "同一短剧更新到最新进度");
+        history.Remove(drama.SeriesId);
+        Check(history.GetHistory().Count == 0, "删除记录持久化");
+        history.RecordWatch(drama, 1, 0);
+        history.Clear();
+        Check(history.GetHistory().Count == 0, "清空记录持久化");
+    }
+
+    using (var history = new LiteDbHistoryService(Path.Combine(root, "repeat-history.db")))
+    {
+        for (var i = 0; i < 50; i++)
+            history.RecordWatch(drama, 2, i, i, 120);
+        Check(history.GetHistory().Count == 1 && history.GetHistory()[0].ProgressPercent == 49,
+            "5 秒进度更新复用同一条记录");
+    }
+
+    var legacyPath = Path.Combine(root, "legacy-history.json");
+    var legacyJson = JsonSerializer.Serialize(
+        new List<HistoryRecord>
+        {
+            new(drama, 1, 10, DateTimeOffset.Now.AddMinutes(-5), 10, 120),
+            new(drama, 3, 66, DateTimeOffset.Now, 88, 120)
+        },
+        MioReelJsonContext.Default.ListHistoryRecord);
+    File.WriteAllText(legacyPath, legacyJson);
+    using (var history = new LiteDbHistoryService(Path.Combine(root, "legacy-history.db"), legacyPath))
+        Check(history.GetHistory().Single() is { LastEpisodeNo: 3, PositionSeconds: 88, ProgressPercent: 66 },
+            "旧 history.json 自动迁移到 LiteDB");
+    Check(!File.Exists(legacyPath) && File.Exists(legacyPath + ".migrated"), "迁移后保留旧历史备份");
+
+    File.WriteAllText(legacyPath, "{broken");
+    using (var history = new LiteDbHistoryService(Path.Combine(root, "corrupt-history.db"), legacyPath))
+        Check(history.GetHistory().Count == 0, "损坏历史文件允许正常启动");
+
+    var corruptDb = Path.Combine(root, "corrupt.db");
+    File.WriteAllText(corruptDb, "not a litedb file");
+    using (var history = new LiteDbHistoryService(corruptDb))
+    {
+        Check(history.GetHistory().Count == 0, "损坏数据库允许重建");
+        history.RecordWatch(drama, 1, 10, 10, 100);
+        Check(history.GetHistory().Count == 1, "重建后的数据库可以继续保存");
+    }
+
+    var playerHistoryPath = Path.Combine(root, "player-history.db");
+    var playerHistory = new LiteDbHistoryService(playerHistoryPath);
+    playerHistory.RecordWatch(drama, 1, 25, 30, 120);
     var catalog = new FakeCatalog();
     var proxy = new FakeProxy();
-    var player = new PlayerViewModel(catalog, proxy, history, new InMemorySettingsService(), DispatchProxy.Create<IToastService, NoopProxy>());
+    var player = new PlayerViewModel(catalog, proxy, playerHistory, new InMemorySettingsService(), DispatchProxy.Create<IToastService, NoopProxy>());
     await player.OpenAsync(new DramaCardViewModel(drama, "test"));
     Check(player.ConsumePendingResumeSeconds() == 30, "从真实历史位置断点续播");
     Check(catalog.Resolved.SequenceEqual([1]) && proxy.Prepared.Count == 1, "开播时不与当前播放抢带宽预取下一集");
@@ -56,8 +96,12 @@ try
     Check(proxy.Released.Contains(proxy.Prepared[0]), "下一集开始播放后释放旧会话");
     player.SyncFromPlayer(TimeSpan.FromSeconds(70), TimeSpan.FromSeconds(120));
     player.Close();
-    var saved = new FileHistoryService(path).GetHistory().Single();
-    Check(saved is { LastEpisodeNo: 2, PositionSeconds: 70, ProgressPercent: 58 }, "关闭时保存实际播放进度");
+    playerHistory.Dispose();
+    using (var savedHistory = new LiteDbHistoryService(playerHistoryPath))
+    {
+        var saved = savedHistory.GetHistory().Single();
+        Check(saved is { LastEpisodeNo: 2, PositionSeconds: 70, ProgressPercent: 58 }, "关闭时保存实际播放进度");
+    }
     Check(proxy.Released.Count == proxy.Prepared.Count, "关闭时释放当前集及预加载会话");
 
     var firstAutoDrama = new DramaItem("auto-1", "自动连播一", "", 1, "", "", [], "2026", DramaCategory.All, "#000000", "#FFFFFF");

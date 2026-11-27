@@ -12,7 +12,7 @@ dotnet run --project tests/MioReel.RegressionTests
 
 播放检查还覆盖直接替换播放源、播放开始后释放旧会话、默认画质变更、单集降级不覆盖后续画质偏好、1080P 变体选择、上下集边界和标题总集数。位置检查覆盖大小窗独立记录、设置更新后保留记录，以及不同显示器和缩放比例下的可见区域调整。
 
-历史保存在 `%LOCALAPPDATA%\MioReel\history.json`，最多保留 500 部短剧。播放时每 5 秒保存进度，关闭、切集和切换画质时也会保存。下一集提前准备播放会话、开头约 2 MiB 数据和尾部约 256 KiB 数据；关闭、跳集或切换画质时释放不再使用的缓存。大小窗位置和尺寸分别保存在 `settings.json` 的 `normalWindow`、`miniWindow` 中。
+历史保存在 `%LOCALAPPDATA%\MioReel\history.db`（LiteDB），最多保留 500 部短剧。播放时每 5 秒保存进度，关闭、切集和切换画质时也会保存。旧版 `history.json` 会在首次启动时自动导入并备份为 `history.json.migrated`。下一集提前准备播放会话、开头约 2 MiB 数据和尾部约 256 KiB 数据；关闭、跳集或切换画质时释放不再使用的缓存。大小窗位置和尺寸分别保存在 `settings.json` 的 `normalWindow`、`miniWindow` 中。
 
 媒体缓存检查使用本地 TCP Range 服务，验证开头和尾部直接命中缓存、文件尾部探测不淘汰开头缓存，以及会话释放。无需连接视频网关，不启动客户端 UI。
 
