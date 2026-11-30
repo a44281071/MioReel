@@ -4,6 +4,7 @@ using Aviora.Presentation.Loadings;
 using Aviora.Presentation.Toasts;
 using MioReel.Core.Abstractions;
 using MioReel.Core.Models;
+using MioReel.Desktop.Services;
 using ReactiveUI;
 using ReactiveUI.Primitives;
 
@@ -796,6 +797,31 @@ public sealed class MainWindowViewModel : ReactiveObject
         if (cols == _exploreColumns && ExploreRows.Count > 0) return;
         _exploreColumns = cols;
         RebuildExploreRows();
+    }
+
+    public int FindExploreRowIndex(string seriesId)
+    {
+        for (var i = 0; i < ExploreRows.Count; i++)
+        {
+            if (ExploreRows[i].Items.Any(x => string.Equals(x.Drama.SeriesId, seriesId, StringComparison.Ordinal)))
+                return i;
+        }
+        return -1;
+    }
+
+    public bool ShouldPrefetchExploreForFocus(int focusedRowIndex)
+    {
+        if (!HasMoreCatalog || IsLoadingCatalog || IsLoadingMoreCatalog || ExploreRows.Count == 0)
+            return false;
+
+        var pageSize = _activeHomeTab switch
+        {
+            HomeTab.Ranking => RankingPageSize,
+            HomeTab.Recommend => HomeFeedPageSize,
+            _ => CategoryPageSize
+        };
+        var rowsPerPage = Math.Max(1, (int)Math.Ceiling(pageSize / (double)Math.Max(1, _exploreColumns)));
+        return CatalogPrefetchPolicy.ShouldPrefetchForFocus(focusedRowIndex, ExploreRows.Count, rowsPerPage);
     }
 
     public void UpdateSearchColumns(double availableWidth)

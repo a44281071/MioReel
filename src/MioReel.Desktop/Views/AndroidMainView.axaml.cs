@@ -37,7 +37,6 @@ public partial class AndroidMainView : UserControl
     private bool _hostPaused;
     private bool _retiredProxyReleasePending;
     private long _retiredProxyReleaseDueMs;
-    private readonly CatalogPrefetchGate _explorePrefetchGate = new();
     private ScrollViewer? _exploreScrollViewer;
     private bool _isCheckingExplorePrefetch;
     private bool _isExplorePrefetchQueued;
@@ -78,11 +77,6 @@ public partial class AndroidMainView : UserControl
         ExploreVirtualizedList.TemplateApplied += (_, _) => AttachExploreScrollViewer();
         ExploreVirtualizedList.Loaded += (_, _) => AttachExploreScrollViewer();
         ExploreVirtualizedList.SizeChanged += (_, _) => UpdateExploreColumns();
-        AddHandler(KeyDownEvent, (_, e) =>
-        {
-            if (e.Key is Key.Down or Key.PageDown or Key.End)
-                RequestExplorePrefetch();
-        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         SizeChanged += (_, _) =>
         {
             UpdateExploreColumns();
@@ -166,11 +160,7 @@ public partial class AndroidMainView : UserControl
             _isCatalogObserved = false;
         }
         DetachExploreFocusTracking();
-        if (_exploreScrollViewer is not null)
-        {
-            _exploreScrollViewer.ScrollChanged -= OnExploreScrollChanged;
-            _exploreScrollViewer = null;
-        }
+        _exploreScrollViewer = null;
         MainActivity.KeyDispatched -= HandleKey;
         if (ReferenceEquals(Current, this))
             Current = null;
@@ -183,16 +173,9 @@ public partial class AndroidMainView : UserControl
         if (sv is null || ReferenceEquals(_exploreScrollViewer, sv))
             return;
 
-        if (_exploreScrollViewer is not null)
-            _exploreScrollViewer.ScrollChanged -= OnExploreScrollChanged;
-
         _exploreScrollViewer = sv;
-        _exploreScrollViewer.ScrollChanged += OnExploreScrollChanged;
         QueueExplorePrefetchCheck();
     }
-
-    private void OnExploreScrollChanged(object? sender, ScrollChangedEventArgs e)
-        => RequestExplorePrefetch();
 
     private void UpdateExploreColumns()
     {
@@ -235,7 +218,10 @@ public partial class AndroidMainView : UserControl
             // 容器回收/重建期间焦点可能暂时落到列表本身，此时不能丢掉记录。
             if ((focused as Avalonia.Controls.Button
                  ?? focused.FindAncestorOfType<Avalonia.Controls.Button>())?.DataContext is DramaCardViewModel card)
+            {
                 _focusedExploreSeriesId = card.Drama.SeriesId;
+                QueueExplorePrefetchCheck();
+            }
             return;
         }
 
@@ -249,9 +235,6 @@ public partial class AndroidMainView : UserControl
         if (_focusedExploreSeriesId is null || _exploreFocusRestoreQueued)
             return;
 
-        // 虚拟化列表在数据追加/重建后可能回收并重新创建卡片容器，
-        // 原焦点元素被移出视觉树后 Avalonia 会清空焦点。
-        // 等本次布局完成后把焦点恢复到同一部剧集上。
         _exploreFocusRestoreQueued = true;
         Dispatcher.UIThread.Post(RestoreExploreFocus, DispatcherPriority.Loaded);
     }
@@ -267,8 +250,11 @@ public partial class AndroidMainView : UserControl
             return;
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        if (focused is Avalonia.Controls.Button { DataContext: DramaCardViewModel current }
-            && string.Equals(current.Drama.SeriesId, seriesId, StringComparison.Ordinal))
+        // 只要焦点仍在某张卡片上（包括用户已经用方向键移到下一张），
+        // 就不要把焦点抢回旧卡片；恢复只针对焦点暂时落到列表容器/空的情况。
+        if (focused is Avalonia.Controls.Button { DataContext: DramaCardViewModel } focusedCard
+            && focusedCard is Visual focusedVisual
+            && ExploreVirtualizedList.IsVisualAncestorOf(focusedVisual))
             return;
 
         var target = ExploreVirtualizedList.GetVisualDescendants()
@@ -276,12 +262,6 @@ public partial class AndroidMainView : UserControl
             .FirstOrDefault(x => x.DataContext is DramaCardViewModel card
                                  && string.Equals(card.Drama.SeriesId, seriesId, StringComparison.Ordinal));
         target?.Focus();
-    }
-
-    private void RequestExplorePrefetch()
-    {
-        _explorePrefetchGate.RequestLoad();
-        QueueExplorePrefetchCheck();
     }
 
     private void QueueExplorePrefetchCheck()
@@ -305,13 +285,15 @@ public partial class AndroidMainView : UserControl
             || _viewModel.IsLoadingMoreCatalog)
             return;
 
-        if (_exploreScrollViewer is not { } sv || sv.Viewport.Height <= 0)
+        // 只根据当前焦点所在行判断，不再由方向键或滚动事件直接触发加载。
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var card = focused as Avalonia.Controls.Button
+                   ?? focused?.FindAncestorOfType<Avalonia.Controls.Button>();
+        if (card?.DataContext is not DramaCardViewModel focusedCard)
             return;
 
-        if (!_explorePrefetchGate.TryStart(
-                sv.Extent.Height,
-                sv.Offset.Y,
-                sv.Viewport.Height))
+        var rowIndex = _viewModel.FindExploreRowIndex(focusedCard.Drama.SeriesId);
+        if (!_viewModel.ShouldPrefetchExploreForFocus(rowIndex))
             return;
 
         _isCheckingExplorePrefetch = true;
@@ -322,24 +304,11 @@ public partial class AndroidMainView : UserControl
         finally
         {
             _isCheckingExplorePrefetch = false;
-            QueueExplorePrefetchCheck();
         }
     }
 
     private void OnCatalogStateChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainWindowViewModel.IsLoadingCatalog)
-            && _viewModel.IsLoadingCatalog)
-        {
-            _explorePrefetchGate.Reset();
-        }
-
-        if (e.PropertyName == nameof(MainWindowViewModel.IsLoadingMoreCatalog)
-            && _viewModel is { IsLoadingMoreCatalog: true, IsLoadingCatalog: false })
-        {
-            _explorePrefetchGate.ConsumeRequest();
-        }
-
         if (e.PropertyName is nameof(MainWindowViewModel.SelectedCategory)
             or nameof(MainWindowViewModel.SelectedHomeTab)
             or nameof(MainWindowViewModel.SelectedRankingBoardId))

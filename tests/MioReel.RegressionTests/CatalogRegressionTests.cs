@@ -19,6 +19,10 @@ internal static class CatalogRegressionTests
         Assert(CatalogPrefetchPolicy.ShouldPrefetch(3000, 600, 800), "片库剩余两屏时提前加载");
         Assert(!CatalogPrefetchPolicy.ShouldPrefetch(6000, 600, 800), "远离阈值时不连续拉取全部片库");
         Assert(CatalogPrefetchPolicy.ShouldPrefetch(300, 0, 800), "片库不满一屏时主动补足数据");
+        Assert(CatalogPrefetchPolicy.ShouldPrefetchForFocus(0, 4, 4), "焦点位于唯一一页时预加载下一页");
+        Assert(!CatalogPrefetchPolicy.ShouldPrefetchForFocus(0, 8, 4), "焦点在上一页时不触发预加载");
+        Assert(CatalogPrefetchPolicy.ShouldPrefetchForFocus(4, 8, 4), "焦点进入最后一页时预加载下一页");
+        Assert(!CatalogPrefetchPolicy.ShouldPrefetchForFocus(3, 8, 4), "焦点在上一页末尾时仍不预加载");
         var gate = new CatalogPrefetchGate();
         Assert(gate.TryStart(4000, 3000, 800), "首次进入预加载阈值允许加载一次");
         Assert(Enumerable.Range(1, 100).All(i => !gate.TryStart(4000 + i * 100, 3000 + i * 100, 800)),
