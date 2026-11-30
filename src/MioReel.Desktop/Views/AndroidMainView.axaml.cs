@@ -31,6 +31,7 @@ public partial class AndroidMainView : UserControl
     private readonly MainWindowViewModel _viewModel;
     private readonly DispatcherTimer _syncTimer;
     private readonly DispatcherTimer _playerDetailsHideTimer;
+    private readonly DispatcherTimer _recommendationFocusTimeout;
     private string? _loadedUrl;
     private string? _reportedErrorUrl;
     private bool _endedReported;
@@ -43,6 +44,7 @@ public partial class AndroidMainView : UserControl
     private bool _isCatalogObserved;
     private bool _isExploreFocusObserved;
     private bool _exploreFocusRestoreQueued;
+    private bool _recommendationFocusPending;
     private string? _focusedExploreSeriesId;
 
     // Avalonia's compiled XAML requires an accessible parameterless constructor.
@@ -64,6 +66,13 @@ public partial class AndroidMainView : UserControl
 
         _playerDetailsHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _playerDetailsHideTimer.Tick += (_, _) => HidePlayerDetails();
+
+        _recommendationFocusTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        _recommendationFocusTimeout.Tick += (_, _) =>
+        {
+            _recommendationFocusTimeout.Stop();
+            _recommendationFocusPending = false;
+        };
 
         _viewModel.Player.PropertyChanged += OnPlayerPropertyChanged;
         _viewModel.Player.SeekRequested += OnSeekRequested;
@@ -154,6 +163,7 @@ public partial class AndroidMainView : UserControl
     {
         _syncTimer.Stop();
         _playerDetailsHideTimer.Stop();
+        _recommendationFocusTimeout.Stop();
         if (_isCatalogObserved)
         {
             _viewModel.PropertyChanged -= OnCatalogStateChanged;
@@ -492,14 +502,18 @@ public partial class AndroidMainView : UserControl
                 break;
 
             case nameof(PlayerViewModel.CurrentDrama):
-                // “跳到下一个推荐视频”只替换详情内容，不关闭面板：
-                // 把焦点留在同一个按钮上，方便连续切换多部推荐剧。
-                if (_viewModel.Player.IsOpen && _viewModel.Player.IsDetailsVisible)
+                // 只有用户点击“跳到下一个推荐视频”后才把焦点放回该按钮。
+                // 自动续播等普通换剧不应抢走当前焦点；等详情内容完成布局后再定位。
+                if (_viewModel.Player.IsOpen
+                    && _viewModel.Player.IsDetailsVisible
+                    && _recommendationFocusPending)
                 {
+                    _recommendationFocusPending = false;
+                    _recommendationFocusTimeout.Stop();
                     ResetPlayerDetailsIdleTimer();
                     Dispatcher.UIThread.Post(
-                        () => SkipToNextRecommendationButton.Focus(),
-                        DispatcherPriority.Background);
+                        RestoreRecommendationFocusAsync,
+                        DispatcherPriority.Loaded);
                 }
                 break;
 
@@ -636,7 +650,10 @@ public partial class AndroidMainView : UserControl
             && !string.Equals(_reportedErrorUrl, _loadedUrl, StringComparison.Ordinal))
         {
             _reportedErrorUrl = _loadedUrl;
-            _viewModel.Player.ReportPlaybackError(error);
+            MediaPlayer.Stop();
+            _loadedUrl = null;
+            _endedReported = false;
+            _ = _viewModel.Player.RecoverPlaybackAsync(error);
         }
     }
 
@@ -665,18 +682,107 @@ public partial class AndroidMainView : UserControl
             _playerDetailsHideTimer.Start();
     }
 
-    private void FocusCurrentPlayerEpisode()
+    private async void FocusCurrentPlayerEpisode()
     {
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
             return;
 
-        var buttons = PlayerDetailsPanel.GetVisualDescendants().OfType<Avalonia.Controls.Button>().ToList();
-        var target = buttons.FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel { IsCurrent: true })
-            ?? buttons.FirstOrDefault();
-        target?.Focus();
+        var target = FindCurrentEpisodeButton();
+        if (target is not null)
+        {
+            target.Focus();
+            return;
+        }
+
+        // 集数列表已虚拟化，当前集对应的按钮可能尚未实现。
+        // 按行号估算滚动位置，让虚拟化面板把目标行创建出来后再聚焦。
+        var current = _viewModel.Player.Episodes.FirstOrDefault(x => x.IsCurrent);
+        var rowIndex = -1;
+        if (current is not null)
+        {
+            for (var i = 0; i < _viewModel.Player.EpisodeRows.Count; i++)
+            {
+                if (_viewModel.Player.EpisodeRows[i].Items.Contains(current))
+                {
+                    rowIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (rowIndex >= 0
+            && PlayerEpisodeList.FindDescendantOfType<ScrollViewer>() is { } scrollViewer)
+        {
+            var rowHeight = EstimateEpisodeRowHeight();
+            var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+            var offset = Math.Clamp(
+                rowIndex * rowHeight - Math.Max(0, scrollViewer.Viewport.Height - rowHeight) / 2,
+                0,
+                maxOffset);
+            scrollViewer.Offset = new Vector(scrollViewer.Offset.X, offset);
+
+            await Task.Delay(60);
+            if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+                return;
+
+            target = FindCurrentEpisodeButton();
+            if (target is not null)
+            {
+                target.Focus();
+                return;
+            }
+        }
+
+        var fallback = PlayerDetailsPanel.GetVisualDescendants()
+                           .OfType<Avalonia.Controls.Button>()
+                           .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel)
+                       ?? PlayerDetailsPanel.GetVisualDescendants()
+                           .OfType<Avalonia.Controls.Button>()
+                           .FirstOrDefault();
+        fallback?.Focus();
+    }
+
+    private Avalonia.Controls.Button? FindCurrentEpisodeButton() =>
+        PlayerDetailsPanel.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel { IsCurrent: true });
+
+    private double EstimateEpisodeRowHeight()
+    {
+        var button = PlayerEpisodeList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault();
+        return button is { Bounds.Height: > 0 } ? button.Bounds.Height + 8 : 52;
     }
 
     private void OnHidePlayerDetailsClick(object? sender, RoutedEventArgs e) => HidePlayerDetails();
+
+    private void OnSkipToNextRecommendationClick(object? sender, RoutedEventArgs e)
+    {
+        // 命令是异步的，Click 先于 CurrentDrama 更新；记录这次焦点恢复意图。
+        _recommendationFocusPending = true;
+        _recommendationFocusTimeout.Stop();
+        _recommendationFocusTimeout.Start();
+        ResetPlayerDetailsIdleTimer();
+    }
+
+    private async void RestoreRecommendationFocusAsync()
+    {
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+            return;
+
+        SkipToNextRecommendationButton.Focus();
+
+        // 详情内容（集数行）可能在下一轮布局中重建，延迟再确认一次；
+        // 只有焦点仍落在播放器空白处/非按钮上时才纠正，避免抢走用户刚移动的焦点。
+        await Task.Delay(180);
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+            return;
+
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        if (focused is null || ReferenceEquals(focused, PlayerRoot) || focused is not Avalonia.Controls.Button)
+            SkipToNextRecommendationButton.Focus();
+    }
 
     /// <summary>
     /// 电视端搜索框默认只读：焦点只表示“已选中”，不会唤起虚拟键盘。

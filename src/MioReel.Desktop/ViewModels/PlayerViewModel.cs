@@ -49,11 +49,18 @@ public sealed class PlayerViewModel : ReactiveObject
     private long _lastHistorySaveTick;
     private Uri? _activeProxyUri;
     private readonly List<Uri> _retiredProxyUris = [];
+    private readonly object _recommendationBufferGate = new();
+    private IReadOnlyList<DramaItem> _recommendationBuffer = [];
     private ResolvedStreamInfo? _lastResolvedInfo;
     private bool _suppressSeekEvent;
     private bool _isOpen;
     private bool _isDetailsVisible;
     private bool _isAdvancingAfterEnd;
+    private bool _isRecoveringPlayback;
+    private int _playbackRecoveryAttempts;
+    private long _lastPlaybackRecoveryTick;
+    private const int MaxPlaybackRecoveryAttempts = 2;
+    private const long PlaybackRecoveryWindowMs = 30_000;
     private CancellationTokenSource? _autoAdvanceCts;
     private const int AutoAdvancePageSize = 40;
     private const int AutoAdvanceFeedPageLimit = 3;
@@ -593,6 +600,7 @@ public sealed class PlayerViewModel : ReactiveObject
             CancelAutoAdvance();
             _recentAutoAdvanceSeries.Clear();
         }
+        ResetPlaybackRecovery();
         SavePlaybackProgress();
         CancelPrefetch();
         ResetDanmakuForEpisode(null, 0);
@@ -705,6 +713,7 @@ public sealed class PlayerViewModel : ReactiveObject
     private async Task SelectEpisodeAsync(EpisodeOptionViewModel? item)
     {
         if (item is null || CurrentDrama is null) return;
+        ResetPlaybackRecovery();
 
         // 详情面板打开时会自动把焦点放到当前集按钮上，用户按确定键收起面板时
         // 很容易再次选中当前集。这里直接忽略，避免无谓地重新解析播放源、把
@@ -725,6 +734,7 @@ public sealed class PlayerViewModel : ReactiveObject
     private async Task NextEpisodeAsync()
     {
         if (CurrentDrama is null || !HasNextEpisode) return;
+        ResetPlaybackRecovery();
         HideDetails();
         _resolveCts?.Cancel();
         _resolveCts = new CancellationTokenSource();
@@ -734,6 +744,7 @@ public sealed class PlayerViewModel : ReactiveObject
     private async Task PreviousEpisodeAsync()
     {
         if (CurrentDrama is null || !HasPreviousEpisode) return;
+        ResetPlaybackRecovery();
         HideDetails();
         _resolveCts?.Cancel();
         _resolveCts = new CancellationTokenSource();
@@ -1520,6 +1531,79 @@ public sealed class PlayerViewModel : ReactiveObject
         _prefetched = null;
     }
 
+    private void ResetPlaybackRecovery()
+    {
+        _playbackRecoveryAttempts = 0;
+        _lastPlaybackRecoveryTick = 0;
+        _isRecoveringPlayback = false;
+    }
+
+    /// <summary>
+    /// 播放中途出错时，释放当前代理缓存并从原位置重新解析、重新加载。
+    /// 30 秒内最多自动尝试两次，避免坏源导致无限重试。
+    /// </summary>
+    public async Task RecoverPlaybackAsync(string? message = null)
+    {
+        if (!IsOpen || CurrentDrama is null || _isRecoveringPlayback)
+            return;
+
+        var now = Environment.TickCount64;
+        if (_lastPlaybackRecoveryTick == 0 || now - _lastPlaybackRecoveryTick > PlaybackRecoveryWindowMs)
+            _playbackRecoveryAttempts = 0;
+
+        if (_playbackRecoveryAttempts >= MaxPlaybackRecoveryAttempts)
+        {
+            ReportPlaybackError(message);
+            return;
+        }
+
+        _isRecoveringPlayback = true;
+        _playbackRecoveryAttempts++;
+        _lastPlaybackRecoveryTick = now;
+        var attempt = _playbackRecoveryAttempts;
+        var drama = CurrentDrama;
+        var episode = CurrentEpisodeNo;
+        var resume = PositionSeconds;
+
+        try
+        {
+            SavePlaybackProgress();
+            IsPlaying = false;
+            StreamErrorMessage = null;
+            _resolveCts?.Cancel();
+            CancelPrefetch();
+            ReleaseActiveProxySession();
+            ReleaseRetiredProxySessions();
+            HasRealMediaUrl = false;
+            ResolvedPlayUrl = null;
+            _toast.ShowError($"播放中断，正在清理缓存并重新加载（{attempt}/{MaxPlaybackRecoveryAttempts}）…");
+
+            await Task.Delay(300);
+            if (!IsOpen
+                || !ReferenceEquals(CurrentDrama, drama)
+                || CurrentEpisodeNo != episode)
+                return;
+
+            _resolveCts = new CancellationTokenSource();
+            await ResolveAndApplyEpisodeAsync(
+                episode,
+                _resolveCts.Token,
+                resume > 1 ? resume : null);
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户已切换到别的剧集/关闭播放器。
+        }
+        catch (Exception ex)
+        {
+            ReportPlaybackError(ex.Message);
+        }
+        finally
+        {
+            _isRecoveringPlayback = false;
+        }
+    }
+
     public void ReportPlaybackError(string? message)
     {
         if (!IsOpen || !HasRealMediaUrl) return;
@@ -1627,6 +1711,27 @@ public sealed class PlayerViewModel : ReactiveObject
         return false;
     }
 
+    /// <summary>
+    /// 片库列表加载后把已加载的剧目缓存在内存里，供“下一个推荐”直接挑选，
+    /// 避免每次点击都重新请求推荐流/目录而出现长时间卡顿。
+    /// </summary>
+    public void UpdateRecommendationBuffer(IEnumerable<DramaItem> items)
+    {
+        var buffer = items
+            .Where(x => !string.IsNullOrWhiteSpace(x.SeriesId))
+            .DistinctBy(x => x.SeriesId, StringComparer.Ordinal)
+            .Take(160)
+            .ToArray();
+        lock (_recommendationBufferGate)
+            _recommendationBuffer = buffer;
+    }
+
+    private IReadOnlyList<DramaItem> GetRecommendationBuffer()
+    {
+        lock (_recommendationBufferGate)
+            return _recommendationBuffer;
+    }
+
     private async Task<IReadOnlyList<DramaItem>> FindNextDramaCandidatesAsync(
         DramaItem current,
         CancellationToken ct)
@@ -1638,6 +1743,11 @@ public sealed class PlayerViewModel : ReactiveObject
         var recent = new HashSet<string>(_recentAutoAdvanceSeries, StringComparer.Ordinal);
         var candidates = new List<DramaItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // 优先使用片库列表已经在内存中的剧目，点击“下一个推荐”时无需等待网络。
+        var buffered = OrderNextDramaCandidates(GetRecommendationBuffer(), current, history, recent);
+        if (buffered.Count > 0 && buffered.Any(x => IsPreferredNextDrama(x, history, recent)))
+            return buffered;
 
         // 新网关使用 /feed 推荐流；旧网关在服务层自动回退到 catalog?sort=recommend。
         // 第一页可能全是已看完内容，继续翻页直到找到未看过的推荐。

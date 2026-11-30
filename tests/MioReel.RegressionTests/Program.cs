@@ -159,6 +159,23 @@ try
         "跳到下一个推荐视频后保持详情面板并从第一集播放");
     player.Close();
 
+    var bufferCurrent = new DramaItem("buffer-1", "缓存推荐当前剧", "", 1, "", "", [], "2026", DramaCategory.All, "#000000", "#FFFFFF");
+    var bufferNext = new DramaItem("buffer-2", "缓存推荐下一部", "", 1, "", "", [], "2026", DramaCategory.All, "#000000", "#FFFFFF");
+    var bufferCatalog = new AutoNextCatalog([[bufferNext]]);
+    player = new PlayerViewModel(bufferCatalog, new FakeProxy(), new InMemoryHistoryService(),
+        new InMemorySettingsService(), DispatchProxy.Create<IToastService, NoopProxy>())
+    {
+        KeepPlayingAcrossVideos = true
+    };
+    await player.OpenAsync(new DramaCardViewModel(bufferCurrent, "buffer"));
+    player.ShowDetails();
+    player.UpdateRecommendationBuffer([bufferCurrent, bufferNext]);
+    await player.SkipToNextRecommendationCommand.Execute().ToTask();
+    await WaitUntilAsync(() => player.CurrentDrama?.SeriesId == bufferNext.SeriesId, "使用内存缓存切换下一个推荐");
+    Check(bufferCatalog.FeedRequests == 0, "列表缓存让“下一个推荐”无需再请求推荐流");
+    Check(player.IsDetailsVisible, "缓存推荐切换后详情面板保持打开");
+    player.Close();
+
     var qualitySettings = new InMemorySettingsService();
     qualitySettings.Update(qualitySettings.Current with { DefaultQuality = 720 });
     catalog = new FakeCatalog
@@ -201,6 +218,19 @@ try
     Check(player.CurrentEpisodeNo == 2 && player.HasRealMediaUrl && catalog.Resolved.Count(x => x == 2) == 2, "预加载失败后切集正常重试");
     await player.NextEpisodeCommand.Execute().ToTask();
     Check(catalog.Resolved.All(x => x <= 3), "最后一集不预加载越界集数");
+    player.Close();
+
+    catalog = new FakeCatalog();
+    proxy = new FakeProxy();
+    player = new PlayerViewModel(catalog, proxy, new InMemoryHistoryService(), new InMemorySettingsService(), DispatchProxy.Create<IToastService, NoopProxy>());
+    await player.OpenAsync(new DramaCardViewModel(drama, "recover"));
+    var firstRecoveryUri = new Uri(player.ResolvedPlayUrl!);
+    player.SyncFromPlayer(TimeSpan.FromSeconds(42), TimeSpan.FromSeconds(120));
+    await player.RecoverPlaybackAsync("测试播放中断");
+    Check(catalog.Resolved.Count(x => x == 1) == 2, "播放中断后自动重新解析当前集");
+    Check(proxy.Released.Contains(firstRecoveryUri), "播放中断后释放旧代理缓存");
+    Check(player.ConsumePendingResumeSeconds() is > 41 and < 43, "恢复播放时从原位置继续");
+    Check(player.HasRealMediaUrl && !player.HasStreamError, "自动恢复后重新获得播放地址");
     player.Close();
 
     catalog = new FakeCatalog();

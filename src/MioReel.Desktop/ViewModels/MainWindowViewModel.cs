@@ -880,6 +880,7 @@ public sealed class MainWindowViewModel : ReactiveObject
         for (var i = cursor; i < ExploreCards.Count; i += _exploreColumns)
             ExploreRows.Add(new DramaCardRowViewModel(ExploreCards.Skip(i).Take(_exploreColumns).ToList()));
 
+        Player.UpdateRecommendationBuffer(ExploreCards.Select(x => x.Drama));
         return added;
     }
 
