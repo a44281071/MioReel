@@ -754,36 +754,19 @@ public partial class AndroidMainView : UserControl
             return;
         }
 
-        var scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
-        if (scrollViewer is null)
+        // ItemsControl 自带 ScrollIntoView，会驱动虚拟化面板实现目标行，
+        // 比按行高估算偏移更可靠（集数行高度可能随字体/缩放变化）。
+        PlayerEpisodeList.ScrollIntoView(rowIndex);
+        await Task.Delay(80);
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+            return;
+
+        target = FindCurrentEpisodeButton();
+        if (target is not null)
         {
-            await Task.Delay(60);
-            if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
-                return;
-            scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
-        }
-
-        if (scrollViewer is not null)
-        {
-            var rowHeight = EstimateEpisodeRowHeight();
-            var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
-            var offset = Math.Clamp(
-                rowIndex * rowHeight - Math.Max(0, scrollViewer.Viewport.Height - rowHeight) / 2,
-                0,
-                maxOffset);
-            scrollViewer.Offset = new Vector(scrollViewer.Offset.X, offset);
-
-            await Task.Delay(70);
-            if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
-                return;
-
-            target = FindCurrentEpisodeButton();
-            if (target is not null)
-            {
-                _focusCurrentEpisodePending = false;
-                target.Focus();
-                return;
-            }
+            _focusCurrentEpisodePending = false;
+            target.Focus();
+            return;
         }
 
         _focusCurrentEpisodePending = false;
@@ -800,13 +783,7 @@ public partial class AndroidMainView : UserControl
             .OfType<Avalonia.Controls.Button>()
             .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel);
 
-    private double EstimateEpisodeRowHeight()
-    {
-        var button = PlayerEpisodeList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
-            .FirstOrDefault();
-        return button is { Bounds.Height: > 0 } ? button.Bounds.Height + 8 : 52;
-    }
+    
 
     private void OnHidePlayerDetailsClick(object? sender, RoutedEventArgs e) => HidePlayerDetails();
 
