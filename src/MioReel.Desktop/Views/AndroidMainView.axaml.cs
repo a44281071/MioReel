@@ -321,7 +321,7 @@ public partial class AndroidMainView : UserControl
         // 只根据当前焦点所在行判断，不再由方向键或滚动事件直接触发加载。
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
         var card = focused as Avalonia.Controls.Button
-                   ?? focused?.FindAncestorOfType<Avalonia.Controls.Button>();
+                   ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
         if (card?.DataContext is not DramaCardViewModel focusedCard)
             return;
 
