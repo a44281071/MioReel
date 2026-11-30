@@ -122,6 +122,9 @@ internal static class CatalogRegressionTests
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
         Assert(small.FeedRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
             "推荐首屏按同一接口自动补足两到三页");
+        Assert(!vm.ShouldPrefetchExploreForFocus(12)
+            && vm.ShouldPrefetchExploreForFocus(13),
+            "预取按上一页实际起点判断，不按名义 page size 反复触发");
 
         await vm.SelectHomeTabCommand.Execute(HomeTab.Category).ToTask();
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
@@ -268,7 +271,8 @@ internal static class CatalogRegressionTests
         {
             1 => new FeedPageResult(Items(1, 2), true, "small-scope", true),
             2 => new FeedPageResult(Items(3, 5), true, "small-scope", true),
-            _ => new FeedPageResult(Items(8, 6), page < 4, "small-scope", true)
+            3 => new FeedPageResult(Items(8, 6), true, "small-scope", true),
+            _ => new FeedPageResult(Items(14, 6), page < 5, "small-scope", true)
         });
     }
 

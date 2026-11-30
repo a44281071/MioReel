@@ -325,8 +325,8 @@ public partial class AndroidMainView : UserControl
         if (card?.DataContext is not DramaCardViewModel focusedCard)
             return;
 
-        var rowIndex = _viewModel.FindExploreRowIndex(focusedCard.Drama.SeriesId);
-        if (!_viewModel.ShouldPrefetchExploreForFocus(rowIndex))
+        var itemIndex = _viewModel.FindExploreItemIndex(focusedCard.Drama.SeriesId);
+        if (!_viewModel.ShouldPrefetchExploreForFocus(itemIndex))
             return;
 
         _isCheckingExplorePrefetch = true;

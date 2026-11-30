@@ -51,6 +51,7 @@ public sealed class MainWindowViewModel : ReactiveObject
     private string _gatewayBaseUrl = string.Empty;
     private string _gatewayToken = string.Empty;
     private int _exploreColumns = 5;
+    private int _lastLoadedPageStartItemIndex;
     private int _searchColumns = 2;
     private int _historyColumns = 2;
     private int _catalogPage = 1;
@@ -800,29 +801,26 @@ public sealed class MainWindowViewModel : ReactiveObject
         RebuildExploreRows();
     }
 
-    public int FindExploreRowIndex(string seriesId)
+    public int FindExploreItemIndex(string seriesId)
     {
-        for (var i = 0; i < ExploreRows.Count; i++)
+        for (var i = 0; i < ExploreCards.Count; i++)
         {
-            if (ExploreRows[i].Items.Any(x => string.Equals(x.Drama.SeriesId, seriesId, StringComparison.Ordinal)))
+            if (string.Equals(ExploreCards[i].Drama.SeriesId, seriesId, StringComparison.Ordinal))
                 return i;
         }
         return -1;
     }
 
-    public bool ShouldPrefetchExploreForFocus(int focusedRowIndex)
+    public bool ShouldPrefetchExploreForFocus(int focusedItemIndex)
     {
-        if (!HasMoreCatalog || IsLoadingCatalog || IsLoadingMoreCatalog || ExploreRows.Count == 0)
+        if (!HasMoreCatalog || IsLoadingCatalog || IsLoadingMoreCatalog || ExploreCards.Count == 0)
             return false;
 
-        var pageSize = _activeHomeTab switch
-        {
-            HomeTab.Ranking => RankingPageSize,
-            HomeTab.Recommend => HomeFeedPageSize,
-            _ => CategoryPageSize
-        };
-        var rowsPerPage = Math.Max(1, (int)Math.Ceiling(pageSize / (double)Math.Max(1, _exploreColumns)));
-        return CatalogPrefetchPolicy.ShouldPrefetchForFocus(focusedRowIndex, ExploreRows.Count, rowsPerPage);
+        // 用“上一页实际第一条”的位置判断，而不是名义 page size。
+        // 网关经常不按 limit 返回（例如分类一页只有 6 条），
+        // 若按 100/列数算一页，焦点会一直落在“最后一页”并反复触发加载。
+        return focusedItemIndex >= 0
+               && focusedItemIndex >= _lastLoadedPageStartItemIndex;
     }
 
     public void UpdateSearchColumns(double availableWidth)
@@ -850,7 +848,8 @@ public sealed class MainWindowViewModel : ReactiveObject
 
     private int AppendExploreItems(
         IReadOnlyList<DramaItem> items,
-        Dictionary<string, int> historyMap)
+        Dictionary<string, int> historyMap,
+        int? lastPageStartItemIndex = null)
     {
         // Always deduplicate against the current collection, including the first page.
         var existingIds = ExploreCards.Select(x => x.Drama.SeriesId).ToHashSet(StringComparer.Ordinal);
@@ -881,6 +880,10 @@ public sealed class MainWindowViewModel : ReactiveObject
         for (var i = cursor; i < ExploreCards.Count; i += _exploreColumns)
             ExploreRows.Add(new DramaCardRowViewModel(ExploreCards.Skip(i).Take(_exploreColumns).ToList()));
 
+        _lastLoadedPageStartItemIndex = Math.Clamp(
+            lastPageStartItemIndex ?? startIndex,
+            0,
+            ExploreCards.Count);
         Player.UpdateRecommendationBuffer(ExploreCards.Select(x => x.Drama));
         return added;
     }
@@ -895,6 +898,8 @@ public sealed class MainWindowViewModel : ReactiveObject
     private async Task FillInitialRecommendAsync(CancellationTokenSource cts)
     {
         var fillItems = new List<DramaItem>();
+        var fillStart = ExploreCards.Count;
+        var lastPageStart = fillStart;
         var extraPages = 0;
         while (extraPages < InitialFillExtraPageLimit
                && HasMoreCatalog
@@ -933,6 +938,7 @@ public sealed class MainWindowViewModel : ReactiveObject
                 break;
             }
 
+            lastPageStart = fillStart + fillItems.Count;
             fillItems.AddRange(next.Items);
             if (!string.IsNullOrWhiteSpace(next.Scope))
                 _feedScope = next.Scope;
@@ -941,7 +947,7 @@ public sealed class MainWindowViewModel : ReactiveObject
         }
 
         if (fillItems.Count == 0) return;
-        var added = AppendExploreItems(fillItems, BuildHistoryMap());
+        var added = AppendExploreItems(fillItems, BuildHistoryMap(), lastPageStart);
         if (added == 0) HasMoreCatalog = false;
         this.RaisePropertyChanged(nameof(CatalogCountText));
         RaiseExploreStateProperties();
@@ -953,6 +959,8 @@ public sealed class MainWindowViewModel : ReactiveObject
     private async Task FillInitialRankingAsync(string boardId, CancellationTokenSource cts)
     {
         var fillItems = new List<DramaItem>();
+        var fillStart = ExploreCards.Count;
+        var lastPageStart = fillStart;
         var extraPages = 0;
         while (extraPages < InitialFillExtraPageLimit
                && HasMoreCatalog
@@ -993,13 +1001,14 @@ public sealed class MainWindowViewModel : ReactiveObject
                 break;
             }
 
+            lastPageStart = fillStart + fillItems.Count;
             fillItems.AddRange(next.Items);
             HasMoreCatalog = next.HasMore;
             if (!next.HasMore) break;
         }
 
         if (fillItems.Count == 0) return;
-        var added = AppendExploreItems(fillItems, BuildHistoryMap());
+        var added = AppendExploreItems(fillItems, BuildHistoryMap(), lastPageStart);
         if (added == 0) HasMoreCatalog = false;
         this.RaisePropertyChanged(nameof(CatalogCountText));
         RaiseExploreStateProperties();
@@ -1113,6 +1122,8 @@ public sealed class MainWindowViewModel : ReactiveObject
             RaiseExploreStateProperties();
 
             var fillItems = new List<DramaItem>();
+            var fillStart = ExploreCards.Count;
+            var lastPageStart = fillStart;
             var extraPages = 0;
             while (!cts.IsCancellationRequested
                    && HasMoreCatalog
@@ -1130,6 +1141,7 @@ public sealed class MainWindowViewModel : ReactiveObject
                 }
 
                 _catalogPage = nextPage;
+                lastPageStart = fillStart + fillItems.Count;
                 fillItems.AddRange(nextResult.Items);
                 HasMoreCatalog = nextResult.HasMore;
                 if (!nextResult.HasMore)
@@ -1138,7 +1150,7 @@ public sealed class MainWindowViewModel : ReactiveObject
 
             if (fillItems.Count > 0)
             {
-                var added = AppendExploreItems(fillItems, historyMap);
+                var added = AppendExploreItems(fillItems, historyMap, lastPageStart);
                 if (added == 0)
                     HasMoreCatalog = false;
                 this.RaisePropertyChanged(nameof(CatalogCountText));
@@ -1445,6 +1457,8 @@ public sealed class MainWindowViewModel : ReactiveObject
         {
             var historyMap = BuildHistoryMap();
             var batchItems = new List<DramaItem>();
+            var batchStart = ExploreCards.Count;
+            var lastPageStart = batchStart;
 
             for (var step = 0; step < 2 && HasMoreCatalog && batchItems.Count < 24; step++)
             {
@@ -1473,6 +1487,7 @@ public sealed class MainWindowViewModel : ReactiveObject
                 }
 
                 _catalogPage = nextPage;
+                lastPageStart = batchStart + batchItems.Count;
                 batchItems.AddRange(result.Items);
                 HasMoreCatalog = result.HasMore;
                 if (!result.HasMore) break;
@@ -1480,7 +1495,7 @@ public sealed class MainWindowViewModel : ReactiveObject
 
             if (batchItems.Count > 0)
             {
-                var added = AppendExploreItems(batchItems, historyMap);
+                var added = AppendExploreItems(batchItems, historyMap, lastPageStart);
                 if (added == 0) HasMoreCatalog = false;
                 this.RaisePropertyChanged(nameof(CatalogCountText));
                 RaiseExploreStateProperties();
@@ -1513,6 +1528,7 @@ public sealed class MainWindowViewModel : ReactiveObject
     {
         _catalogPage = 1;
         _feedScope = string.Empty;
+        _lastLoadedPageStartItemIndex = 0;
         CatalogFailureKind = GatewayFailureKind.None;
         CatalogErrorMessage = null;
         HasMoreCatalog = false;
