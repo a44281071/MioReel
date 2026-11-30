@@ -16,6 +16,7 @@ public sealed class MainWindowViewModel : ReactiveObject
     private const int HomeFeedPageSize = 60;
     private const int RankingPageSize = 60;
     private const int CategoryInitialItemTarget = 48;
+    private const int InitialFillExtraPageLimit = 3;
 
     private readonly IDramaCatalogService _catalog;
     private readonly IHistoryService _history;
@@ -884,6 +885,126 @@ public sealed class MainWindowViewModel : ReactiveObject
         return added;
     }
 
+    private int InitialFillItemTarget => Math.Max(12, Math.Max(1, _exploreColumns) * 3);
+
+    /// <summary>
+    /// 推荐流首屏经常只返回少量条目（服务端 limit 不等于实际 page size）。
+    /// 首屏显示后最多再补三页，避免用户进入列表时只有一两行内容。
+    /// 使用同一个推荐接口和 scope，不混用分类/榜单接口。
+    /// </summary>
+    private async Task FillInitialRecommendAsync(CancellationTokenSource cts)
+    {
+        var fillItems = new List<DramaItem>();
+        var extraPages = 0;
+        while (extraPages < InitialFillExtraPageLimit
+               && HasMoreCatalog
+               && ExploreCards.Count + fillItems.Count < InitialFillItemTarget)
+        {
+            FeedPageResult next;
+            try
+            {
+                next = await _catalog.GetFeedPageAsync(
+                    _feedScope,
+                    _catalogPage + 1,
+                    HomeFeedPageSize,
+                    cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception) when (!IsActiveCatalogRequest(cts))
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                // 推荐游标失效很常见；首屏补足失败时安静停止，不打断第一页展示。
+                HasMoreCatalog = false;
+                break;
+            }
+
+            if (!IsActiveCatalogRequest(cts)) return;
+            _catalogPage++;
+            extraPages++;
+            if (next.Items.Count == 0)
+            {
+                HasMoreCatalog = false;
+                break;
+            }
+
+            fillItems.AddRange(next.Items);
+            if (!string.IsNullOrWhiteSpace(next.Scope))
+                _feedScope = next.Scope;
+            HasMoreCatalog = next.HasMore;
+            if (!next.HasMore) break;
+        }
+
+        if (fillItems.Count == 0) return;
+        var added = AppendExploreItems(fillItems, BuildHistoryMap());
+        if (added == 0) HasMoreCatalog = false;
+        this.RaisePropertyChanged(nameof(CatalogCountText));
+        RaiseExploreStateProperties();
+    }
+
+    /// <summary>
+    /// 榜单首屏同样按实际返回数量补齐，最多额外请求三页。
+    /// </summary>
+    private async Task FillInitialRankingAsync(string boardId, CancellationTokenSource cts)
+    {
+        var fillItems = new List<DramaItem>();
+        var extraPages = 0;
+        while (extraPages < InitialFillExtraPageLimit
+               && HasMoreCatalog
+               && ExploreCards.Count + fillItems.Count < InitialFillItemTarget)
+        {
+            CatalogPageResult next;
+            try
+            {
+                next = await _catalog.GetRankingPageAsync(
+                    boardId,
+                    _catalogPage + 1,
+                    RankingPageSize,
+                    cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception) when (!IsActiveCatalogRequest(cts))
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                HasMoreCatalog = false;
+                break;
+            }
+
+            if (!IsActiveCatalogRequest(cts)
+                || !string.Equals(boardId, _selectedRankingBoardId, StringComparison.Ordinal))
+                return;
+
+            _catalogPage++;
+            extraPages++;
+            if (next.Items.Count == 0)
+            {
+                HasMoreCatalog = false;
+                break;
+            }
+
+            fillItems.AddRange(next.Items);
+            HasMoreCatalog = next.HasMore;
+            if (!next.HasMore) break;
+        }
+
+        if (fillItems.Count == 0) return;
+        var added = AppendExploreItems(fillItems, BuildHistoryMap());
+        if (added == 0) HasMoreCatalog = false;
+        this.RaisePropertyChanged(nameof(CatalogCountText));
+        RaiseExploreStateProperties();
+    }
+
     private Task OpenDramaWithHeroAsync(DramaCardViewModel card)
     {
         _heroDisarmCts?.Cancel();
@@ -991,14 +1112,17 @@ public sealed class MainWindowViewModel : ReactiveObject
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
 
+            var fillItems = new List<DramaItem>();
+            var extraPages = 0;
             while (!cts.IsCancellationRequested
                    && HasMoreCatalog
-                   && ExploreCards.Count < CategoryInitialItemTarget
-                   && _catalogPage < 4)
+                   && ExploreCards.Count + fillItems.Count < CategoryInitialItemTarget
+                   && extraPages < InitialFillExtraPageLimit)
             {
                 var nextPage = _catalogPage + 1;
                 var nextResult = await _catalog.GetCatalogPageAsync(category, nextPage, CategoryPageSize, cts.Token);
                 if (!IsActiveCatalogRequest(cts)) return;
+                extraPages++;
                 if (nextResult.Items.Count == 0)
                 {
                     HasMoreCatalog = false;
@@ -1006,12 +1130,19 @@ public sealed class MainWindowViewModel : ReactiveObject
                 }
 
                 _catalogPage = nextPage;
-                var added = AppendExploreItems(nextResult.Items, historyMap);
-                HasMoreCatalog = nextResult.HasMore && added > 0;
+                fillItems.AddRange(nextResult.Items);
+                HasMoreCatalog = nextResult.HasMore;
+                if (!nextResult.HasMore)
+                    break;
+            }
+
+            if (fillItems.Count > 0)
+            {
+                var added = AppendExploreItems(fillItems, historyMap);
+                if (added == 0)
+                    HasMoreCatalog = false;
                 this.RaisePropertyChanged(nameof(CatalogCountText));
                 RaiseExploreStateProperties();
-                if (added == 0)
-                    break;
             }
         }
         catch (OperationCanceledException)
@@ -1068,6 +1199,7 @@ public sealed class MainWindowViewModel : ReactiveObject
             IsLoadingCatalog = false;
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
+            await FillInitialRecommendAsync(cts);
         }
         catch (OperationCanceledException)
         {
@@ -1131,6 +1263,7 @@ public sealed class MainWindowViewModel : ReactiveObject
             IsLoadingCatalog = false;
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
+            await FillInitialRankingAsync(board.Id, cts);
         }
         catch (OperationCanceledException)
         {
@@ -1311,9 +1444,9 @@ public sealed class MainWindowViewModel : ReactiveObject
         try
         {
             var historyMap = BuildHistoryMap();
-            var batchAdded = 0;
+            var batchItems = new List<DramaItem>();
 
-            for (var step = 0; step < 2 && HasMoreCatalog && batchAdded < 24; step++)
+            for (var step = 0; step < 2 && HasMoreCatalog && batchItems.Count < 24; step++)
             {
                 if (!IsActiveCatalogRequest(activeCts)
                     || activeTab != _activeHomeTab
@@ -1340,13 +1473,17 @@ public sealed class MainWindowViewModel : ReactiveObject
                 }
 
                 _catalogPage = nextPage;
-                var added = AppendExploreItems(result.Items, historyMap);
-                batchAdded += added;
-                HasMoreCatalog = result.HasMore && added > 0;
+                batchItems.AddRange(result.Items);
+                HasMoreCatalog = result.HasMore;
+                if (!result.HasMore) break;
+            }
+
+            if (batchItems.Count > 0)
+            {
+                var added = AppendExploreItems(batchItems, historyMap);
+                if (added == 0) HasMoreCatalog = false;
                 this.RaisePropertyChanged(nameof(CatalogCountText));
                 RaiseExploreStateProperties();
-                if (added == 0)
-                    break;
             }
         }
         catch (OperationCanceledException)

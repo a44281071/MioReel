@@ -354,17 +354,17 @@ public partial class AndroidMainView : UserControl
         }
 
         if (e.PropertyName is nameof(MainWindowViewModel.IsLoadingCatalog)
-            or nameof(MainWindowViewModel.IsLoadingMoreCatalog)
-            or nameof(MainWindowViewModel.HasMoreCatalog)
-            or nameof(MainWindowViewModel.SelectedCategory)
+            or nameof(MainWindowViewModel.HasMoreCatalog))
+        {
+            Dispatcher.UIThread.Post(AttachExploreScrollViewer);
+        }
+
+        // 分页完成后不再自动再预取一页，避免一次加载触发连续加载和列表重建。
+        // 下一页只由用户焦点变化触发。
+        if (e.PropertyName is nameof(MainWindowViewModel.SelectedCategory)
             or nameof(MainWindowViewModel.SelectedHomeTab)
             or nameof(MainWindowViewModel.SelectedRankingBoardId))
         {
-            if (e.PropertyName is nameof(MainWindowViewModel.IsLoadingCatalog)
-                or nameof(MainWindowViewModel.HasMoreCatalog))
-            {
-                Dispatcher.UIThread.Post(AttachExploreScrollViewer);
-            }
             QueueExplorePrefetchCheck();
         }
     }

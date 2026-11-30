@@ -115,6 +115,24 @@ internal static class CatalogRegressionTests
             && vm.SelectedRankingBoardId == "board-2"
             && vm.ExploreCards.Count == 4, "切换榜单后加载对应榜单内容");
 
+        // 网关的 limit 不等于实际 page size 时，首屏最多额外补三页，避免只有一两行内容。
+        var small = new SmallHomeSource();
+        vm = Create(small);
+        await vm.SelectHomeTabCommand.Execute(HomeTab.Recommend).ToTask();
+        await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
+        Assert(small.FeedRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
+            "推荐首屏按同一接口自动补足两到三页");
+
+        await vm.SelectHomeTabCommand.Execute(HomeTab.Category).ToTask();
+        await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
+        Assert(small.CatalogRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
+            "分类首屏按同一接口自动补足两到三页");
+
+        await vm.SelectHomeTabCommand.Execute(HomeTab.Ranking).ToTask();
+        await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
+        Assert(small.RankingRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
+            "榜单首屏按同一接口自动补足两到三页");
+
         vm = Create(source, settings);
         vm.DefaultQuality = 720;
         Assert(settings.Current.NormalWindow?.X == 100 && settings.Current.MiniWindow?.X == 1500, "修改画质设置不会覆盖大小窗各自的位置记录");
@@ -236,7 +254,47 @@ internal static class CatalogRegressionTests
         public Task<GatewayHealthResult> TestConnectionAsync(string gatewayBaseUrl, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class CatalogSource(Func<DramaCategory, int, CancellationToken, Task<CatalogPageResult>> load) : IDramaCatalogService
+    private sealed class SmallHomeSource : IDramaCatalogService
+{
+    public List<(string Scope, int Page)> FeedRequests { get; } = [];
+    public List<int> CatalogRequests { get; } = [];
+    public List<(string Board, int Page)> RankingRequests { get; } = [];
+    public bool IsLastRequestLive => true;
+
+    public Task<FeedPageResult> GetFeedPageAsync(string scope, int page = 1, int limit = 40, CancellationToken ct = default)
+    {
+        FeedRequests.Add((scope, page));
+        return Task.FromResult(page switch
+        {
+            1 => new FeedPageResult(Items(1, 2), true, "small-scope", true),
+            2 => new FeedPageResult(Items(3, 5), true, "small-scope", true),
+            _ => new FeedPageResult(Items(8, 6), page < 4, "small-scope", true)
+        });
+    }
+
+    public Task<CatalogPageResult> GetCatalogPageAsync(DramaCategory category, int page = 1, int limit = 40, CancellationToken ct = default)
+    {
+        CatalogRequests.Add(page);
+        return Task.FromResult(new CatalogPageResult(Items(100 + page * 10, 4), page < 4, true));
+    }
+
+    public Task<IReadOnlyList<RankingBoardItem>> GetRankingBoardsAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<RankingBoardItem>>([new("small-board", "小榜单", "", "hongguo")]);
+
+    public Task<CatalogPageResult> GetRankingPageAsync(string boardId, int page = 1, int limit = 40, CancellationToken ct = default)
+    {
+        RankingRequests.Add((boardId, page));
+        return Task.FromResult(new CatalogPageResult(Items(200 + page * 10, 4), page < 4, true));
+    }
+
+    public Task<IReadOnlyList<DramaItem>> GetCatalogAsync(DramaCategory category, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<DramaItem>> SearchAsync(string query, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<EpisodeItem>> GetEpisodesAsync(string seriesId, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<ResolvedStreamInfo> ResolveEpisodeAsync(string seriesId, int episodeNo, int quality = 1080, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<GatewayHealthResult> TestConnectionAsync(string gatewayBaseUrl, CancellationToken ct = default) => throw new NotSupportedException();
+}
+
+private sealed class CatalogSource(Func<DramaCategory, int, CancellationToken, Task<CatalogPageResult>> load) : IDramaCatalogService
     {
         public List<(DramaCategory Category, int Page)> Requests { get; } = [];
         public bool IsLastRequestLive => true;
