@@ -43,8 +43,10 @@ public partial class AndroidMainView : UserControl
     private bool _isExplorePrefetchQueued;
     private bool _isCatalogObserved;
     private bool _isExploreFocusObserved;
+    private bool _isEpisodeRowsObserved;
     private bool _exploreFocusRestoreQueued;
     private bool _recommendationFocusPending;
+    private bool _focusCurrentEpisodePending;
     private string? _focusedExploreSeriesId;
 
     // Avalonia's compiled XAML requires an accessible parameterless constructor.
@@ -112,6 +114,11 @@ public partial class AndroidMainView : UserControl
             _isCatalogObserved = true;
         }
         AttachExploreFocusTracking();
+        if (!_isEpisodeRowsObserved)
+        {
+            _viewModel.Player.EpisodeRows.CollectionChanged += OnEpisodeRowsChanged;
+            _isEpisodeRowsObserved = true;
+        }
         MainActivity.KeyDispatched += HandleKey;
 
         // A recreated activity may hand us a fresh native player surface.
@@ -126,11 +133,13 @@ public partial class AndroidMainView : UserControl
             if (_viewModel.Player.IsOpen)
             {
                 PlayerRoot.Focus();
+                _focusCurrentEpisodePending = _viewModel.Player.IsDetailsVisible;
                 if (_viewModel.Player.IsDetailsVisible)
                     FocusCurrentPlayerEpisode();
             }
             else
             {
+                _focusCurrentEpisodePending = false;
                 NavExploreButton.Focus();
             }
         });
@@ -170,6 +179,12 @@ public partial class AndroidMainView : UserControl
             _isCatalogObserved = false;
         }
         DetachExploreFocusTracking();
+        if (_isEpisodeRowsObserved)
+        {
+            _viewModel.Player.EpisodeRows.CollectionChanged -= OnEpisodeRowsChanged;
+            _isEpisodeRowsObserved = false;
+        }
+        _focusCurrentEpisodePending = false;
         _exploreScrollViewer = null;
         MainActivity.KeyDispatched -= HandleKey;
         if (ReferenceEquals(Current, this))
@@ -238,6 +253,14 @@ public partial class AndroidMainView : UserControl
         // 用户把焦点移到列表以外（导航栏、搜索框、播放页等）时不再恢复。
         _focusedExploreSeriesId = null;
         _exploreFocusRestoreQueued = false;
+    }
+
+    private void OnEpisodeRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (!_focusCurrentEpisodePending)
+            return;
+
+        Dispatcher.UIThread.Post(FocusCurrentPlayerEpisode, DispatcherPriority.Loaded);
     }
 
     private void OnExploreCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -470,6 +493,7 @@ public partial class AndroidMainView : UserControl
             case nameof(PlayerViewModel.IsOpen):
                 if (_viewModel.Player.IsOpen)
                 {
+                    _focusCurrentEpisodePending = _viewModel.Player.IsDetailsVisible;
                     Dispatcher.UIThread.Post(() =>
                     {
                         PlayerRoot.Focus();
@@ -479,6 +503,7 @@ public partial class AndroidMainView : UserControl
                 }
                 else
                 {
+                    _focusCurrentEpisodePending = false;
                     _playerDetailsHideTimer.Stop();
                     MediaPlayer.Stop();
                     _loadedUrl = null;
@@ -491,11 +516,13 @@ public partial class AndroidMainView : UserControl
             case nameof(PlayerViewModel.IsDetailsVisible):
                 if (_viewModel.Player.IsDetailsVisible)
                 {
+                    _focusCurrentEpisodePending = true;
                     ResetPlayerDetailsIdleTimer();
                     Dispatcher.UIThread.Post(FocusCurrentPlayerEpisode);
                 }
                 else
                 {
+                    _focusCurrentEpisodePending = false;
                     _playerDetailsHideTimer.Stop();
                     Dispatcher.UIThread.Post(() => PlayerRoot.Focus());
                 }
@@ -509,6 +536,7 @@ public partial class AndroidMainView : UserControl
                     && _recommendationFocusPending)
                 {
                     _recommendationFocusPending = false;
+                    _focusCurrentEpisodePending = false;
                     _recommendationFocusTimeout.Stop();
                     ResetPlayerDetailsIdleTimer();
                     Dispatcher.UIThread.Post(
@@ -685,11 +713,20 @@ public partial class AndroidMainView : UserControl
     private async void FocusCurrentPlayerEpisode()
     {
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        {
+            _focusCurrentEpisodePending = false;
+            return;
+        }
+
+        // 集数还没从接口返回时不要先把焦点丢到“收起”等按钮上，
+        // 等 EpisodeRows 更新后再定位当前集。
+        if (_viewModel.Player.Episodes.Count == 0)
             return;
 
         var target = FindCurrentEpisodeButton();
         if (target is not null)
         {
+            _focusCurrentEpisodePending = false;
             target.Focus();
             return;
         }
@@ -710,8 +747,23 @@ public partial class AndroidMainView : UserControl
             }
         }
 
-        if (rowIndex >= 0
-            && PlayerEpisodeList.FindDescendantOfType<ScrollViewer>() is { } scrollViewer)
+        if (rowIndex < 0)
+        {
+            _focusCurrentEpisodePending = false;
+            FindFirstEpisodeButton()?.Focus();
+            return;
+        }
+
+        var scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
+        if (scrollViewer is null)
+        {
+            await Task.Delay(60);
+            if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+                return;
+            scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
+        }
+
+        if (scrollViewer is not null)
         {
             var rowHeight = EstimateEpisodeRowHeight();
             var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
@@ -721,31 +773,32 @@ public partial class AndroidMainView : UserControl
                 maxOffset);
             scrollViewer.Offset = new Vector(scrollViewer.Offset.X, offset);
 
-            await Task.Delay(60);
+            await Task.Delay(70);
             if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
                 return;
 
             target = FindCurrentEpisodeButton();
             if (target is not null)
             {
+                _focusCurrentEpisodePending = false;
                 target.Focus();
                 return;
             }
         }
 
-        var fallback = PlayerDetailsPanel.GetVisualDescendants()
-                           .OfType<Avalonia.Controls.Button>()
-                           .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel)
-                       ?? PlayerDetailsPanel.GetVisualDescendants()
-                           .OfType<Avalonia.Controls.Button>()
-                           .FirstOrDefault();
-        fallback?.Focus();
+        _focusCurrentEpisodePending = false;
+        FindFirstEpisodeButton()?.Focus();
     }
 
     private Avalonia.Controls.Button? FindCurrentEpisodeButton() =>
         PlayerDetailsPanel.GetVisualDescendants()
             .OfType<Avalonia.Controls.Button>()
             .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel { IsCurrent: true });
+
+    private Avalonia.Controls.Button? FindFirstEpisodeButton() =>
+        PlayerEpisodeList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel);
 
     private double EstimateEpisodeRowHeight()
     {
@@ -761,6 +814,7 @@ public partial class AndroidMainView : UserControl
     {
         // 命令是异步的，Click 先于 CurrentDrama 更新；记录这次焦点恢复意图。
         _recommendationFocusPending = true;
+        _focusCurrentEpisodePending = false;
         _recommendationFocusTimeout.Stop();
         _recommendationFocusTimeout.Start();
         ResetPlayerDetailsIdleTimer();
