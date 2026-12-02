@@ -85,6 +85,7 @@ public partial class AndroidMainView : UserControl
         SearchBox.AddHandler(KeyDownEvent, OnSearchBoxKeyDown, RoutingStrategies.Tunnel);
         SearchBox.LostFocus += (_, _) => SearchBox.IsReadOnly = true;
         SearchBox.Tapped += (_, _) => BeginSearchEdit();
+        AddHandler(KeyDownEvent, OnBrowseKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
 
         ExploreVirtualizedList.TemplateApplied += (_, _) => AttachExploreScrollViewer();
         ExploreVirtualizedList.Loaded += (_, _) => AttachExploreScrollViewer();
@@ -427,6 +428,29 @@ public partial class AndroidMainView : UserControl
 
     private bool HandleKey(KeyEvent? e)
     {
+        if (e is { Action: KeyEventActions.Down }
+            && !_viewModel.Player.IsOpen
+            && _viewModel.IsExploreActive)
+        {
+            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+            if (focused is not null)
+            {
+                if (e.KeyCode == Keycode.DpadDown && TopNavBar.IsVisualAncestorOf(focused))
+                {
+                    FocusSelectedHomeTab();
+                    return true;
+                }
+
+                if (e.KeyCode == Keycode.DpadUp
+                    && (ReferenceEquals(focused, ExploreVirtualizedList)
+                        || ExploreVirtualizedList.IsVisualAncestorOf(focused)))
+                {
+                    FocusSelectedHomeTab();
+                    return true;
+                }
+            }
+        }
+
         if (e is null || !_viewModel.Player.IsOpen)
             return false;
 
@@ -890,6 +914,48 @@ public partial class AndroidMainView : UserControl
     /// 按确定键后取消只读，并触发输入法重查询，让 Android 输入法挂载
     /// 文本输入客户端、弹出软键盘进入编辑状态。
     /// </summary>
+    private void OnBrowseKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_viewModel.Player.IsOpen || !_viewModel.IsExploreActive)
+            return;
+
+        if (e.Key is not (Key.Up or Key.Down))
+            return;
+
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+        if (focused is null)
+            return;
+
+        if (e.Key == Key.Down && TopNavBar.IsVisualAncestorOf(focused))
+        {
+            // 顶部功能行向下先进入“推荐/分类/榜单”视频分类行，
+            // 不允许空间导航直接跳到筛选行或视频列表。
+            FocusSelectedHomeTab();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Up
+            && (ReferenceEquals(focused, ExploreVirtualizedList)
+                || ExploreVirtualizedList.IsVisualAncestorOf(focused)))
+        {
+            // 视频列表向上同样固定回到视频分类行，而不是跳过它去功能行。
+            FocusSelectedHomeTab();
+            e.Handled = true;
+        }
+    }
+
+    private void FocusSelectedHomeTab()
+    {
+        var target = _viewModel.SelectedHomeTab switch
+        {
+            HomeTab.Category => CategoryTabButton,
+            HomeTab.Ranking => RankingTabButton,
+            _ => RecommendTabButton
+        };
+        target.Focus();
+    }
+
     private void OnSearchBoxKeyDown(object? sender, KeyEventArgs e)
     {
         if (!SearchBox.IsReadOnly)

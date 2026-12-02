@@ -88,7 +88,7 @@
   <Grid>
     <!-- Browse shell -->
     <Grid RowDefinitions="56,*" IsVisible="{Binding !Player.IsOpen}">
-      <Border Background="#10141D" BorderBrush="#1E2431" BorderThickness="0,0,0,1">
+      <Border x:Name="TopNavBar" Background="#10141D" BorderBrush="#1E2431" BorderThickness="0,0,0,1">
         <Grid ColumnDefinitions="Auto,*,Auto" Margin="24,0">
           <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
             <Border Width="36" Height="36" CornerRadius="10" Background="#FB7185">
@@ -128,13 +128,16 @@
         <Grid IsVisible="{Binding IsExploreActive}" RowDefinitions="Auto,Auto,*">
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
             <StackPanel Orientation="Horizontal" Spacing="6">
-              <Button Classes="tv tv-compact" Classes.active="{Binding IsRecommendHome}" Content="推荐"
+              <Button x:Name="RecommendTabButton" Classes="tv tv-compact"
+                      Classes.active="{Binding IsRecommendHome}" Content="推荐"
                       Command="{Binding SelectHomeTabCommand}"
                       CommandParameter="{x:Static vm:HomeTab.Recommend}" />
-              <Button Classes="tv tv-compact" Classes.active="{Binding IsCategoryHome}" Content="分类"
+              <Button x:Name="CategoryTabButton" Classes="tv tv-compact"
+                      Classes.active="{Binding IsCategoryHome}" Content="分类"
                       Command="{Binding SelectHomeTabCommand}"
                       CommandParameter="{x:Static vm:HomeTab.Category}" />
-              <Button Classes="tv tv-compact" Classes.active="{Binding IsRankingHome}" Content="榜单"
+              <Button x:Name="RankingTabButton" Classes="tv tv-compact"
+                      Classes.active="{Binding IsRankingHome}" Content="榜单"
                       Command="{Binding SelectHomeTabCommand}"
                       CommandParameter="{x:Static vm:HomeTab.Ranking}" />
             </StackPanel>
