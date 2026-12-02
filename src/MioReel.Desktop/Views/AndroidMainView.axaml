@@ -521,16 +521,16 @@
 
       <Border x:Name="PlayerDetailsPanel"
               Grid.Column="1"
-              Width="460"
+              Width="480"
               IsVisible="{Binding Player.IsDetailsVisible}"
               Background="#F210141D"
               BorderBrush="#1F2937"
               BorderThickness="1,0,0,0">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10" Margin="20,18,16,18">
-          <StackPanel Grid.Row="0" Spacing="8">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8" Margin="18,16,14,16">
+          <StackPanel Grid.Row="0" Spacing="6">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <StackPanel Spacing="4">
-                <TextBlock Text="{Binding Player.Title}" FontSize="24" FontWeight="Bold"
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Player.Title}" FontSize="23" FontWeight="Bold"
                            TextWrapping="Wrap" MaxLines="2" />
                 <TextBlock Text="{Binding Player.EpisodeBadgeText}" Classes="tv-muted" />
               </StackPanel>
@@ -541,11 +541,22 @@
             <TextBlock Text="{Binding Player.CategoryTagsText}" Classes="tv-muted"
                        TextWrapping="Wrap" MaxLines="1" />
             <TextBlock Text="{Binding Player.Synopsis}" Classes="tv-muted"
-                       TextWrapping="Wrap" MaxLines="3" />
+                       TextWrapping="Wrap" MaxLines="2" />
 
             <ProgressBar Minimum="0" Maximum="100" Value="{Binding Player.ProgressPercent}"
                          Height="8" Foreground="#FB7185" Background="#1F2937" />
             <TextBlock Text="{Binding Player.PositionText}" Classes="tv-muted" />
+
+            <!-- 操作按钮保持在详情顶部，避免用户要先穿过整个分集列表才能操作。 -->
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <Button Classes="tv" Content="上一集" Command="{Binding Player.PreviousEpisodeCommand}" />
+              <Button Grid.Column="1" Classes="tv" Content="下一集"
+                      Command="{Binding Player.NextEpisodeCommand}" />
+            </Grid>
+            <Button x:Name="SkipToNextRecommendationButton" Classes="tv"
+                    Content="跳到下一个推荐视频" HorizontalAlignment="Stretch"
+                    Click="OnSkipToNextRecommendationClick"
+                    Command="{Binding Player.SkipToNextRecommendationCommand}" />
           </StackPanel>
 
           <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="6">
@@ -554,7 +565,7 @@
             <!-- 行级虚拟化：只实现屏幕附近的集数行，避免几百集一次创建按钮。 -->
             <ItemsControl x:Name="PlayerEpisodeList" Grid.Row="1" Classes="virtual-list"
                           ItemsSource="{Binding Player.EpisodeRows}" Padding="0,0,6,0"
-                          MinHeight="150">
+                          MinHeight="180">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <ItemsControl ItemsSource="{Binding Items}">
@@ -575,19 +586,8 @@
             </ItemsControl>
           </Grid>
 
-          <StackPanel Grid.Row="2" Spacing="6">
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-              <Button Classes="tv" Content="上一集" Command="{Binding Player.PreviousEpisodeCommand}" />
-              <Button Grid.Column="1" Classes="tv" Content="下一集"
-                      Command="{Binding Player.NextEpisodeCommand}" />
-            </Grid>
-            <Button x:Name="SkipToNextRecommendationButton" Classes="tv"
-                    Content="跳到下一个推荐视频" HorizontalAlignment="Stretch"
-                    Click="OnSkipToNextRecommendationClick"
-                    Command="{Binding Player.SkipToNextRecommendationCommand}" />
-            <TextBlock Text="确定键播放选中集 · 返回键收起详情 · 10 秒无操作自动收起"
-                       Classes="tv-muted" FontSize="12" TextWrapping="Wrap" />
-          </StackPanel>
+          <TextBlock Grid.Row="2" Text="确定键播放选中集 · 返回键收起详情 · 10 秒无操作自动收起"
+                     Classes="tv-muted" FontSize="12" TextWrapping="Wrap" />
         </Grid>
       </Border>
     </Grid>
