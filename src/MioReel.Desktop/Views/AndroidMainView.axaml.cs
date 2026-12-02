@@ -46,6 +46,7 @@ public partial class AndroidMainView : UserControl
     private bool _isEpisodeRowsObserved;
     private bool _exploreFocusRestoreQueued;
     private bool _recommendationFocusPending;
+    private bool _recommendationFocusUserMoved;
     private bool _focusCurrentEpisodePending;
     private string? _focusedExploreSeriesId;
 
@@ -428,6 +429,17 @@ public partial class AndroidMainView : UserControl
     {
         if (e is null || !_viewModel.Player.IsOpen)
             return false;
+
+        // 推荐切换后的短暂窗口内，只有用户自己按方向/确定键才算主动移动焦点；
+        // 布局和分集行重建不能改变“跳到下一个推荐视频”按钮的焦点。
+        if (_recommendationFocusPending
+            && e.Action == KeyEventActions.Down
+            && e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
+                or Keycode.DpadLeft or Keycode.DpadRight
+                or Keycode.DpadCenter or Keycode.Enter)
+        {
+            _recommendationFocusUserMoved = true;
+        }
 
         switch (e.KeyCode)
         {
@@ -820,6 +832,7 @@ public partial class AndroidMainView : UserControl
     {
         // 命令是异步的，Click 先于 CurrentDrama 更新；记录这次焦点恢复意图。
         _recommendationFocusPending = true;
+        _recommendationFocusUserMoved = false;
         _focusCurrentEpisodePending = false;
         _recommendationFocusTimeout.Stop();
         _recommendationFocusTimeout.Start();
@@ -855,16 +868,19 @@ public partial class AndroidMainView : UserControl
             return;
         }
 
-        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        var focusedButton = focused as Avalonia.Controls.Button;
-        if (focused is null
-            || ReferenceEquals(focused, PlayerRoot)
-            || focusedButton is null
-            || focusedButton.DataContext is EpisodeOptionViewModel)
+        if (!_recommendationFocusUserMoved)
         {
+            // 用户没有主动移动焦点时，布局/虚拟化不得改变按钮焦点。
             SkipToNextRecommendationButton.Focus();
         }
+        else
+        {
+            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+            if (focused is null || ReferenceEquals(focused, PlayerRoot))
+                SkipToNextRecommendationButton.Focus();
+        }
 
+        _recommendationFocusUserMoved = false;
         _recommendationFocusPending = false;
         _recommendationFocusTimeout.Stop();
     }
