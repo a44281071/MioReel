@@ -526,7 +526,7 @@
               Background="#F210141D"
               BorderBrush="#1F2937"
               BorderThickness="1,0,0,0">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8" Margin="18,16,14,16">
+        <Grid RowDefinitions="Auto,*" RowSpacing="8" Margin="18,16,14,16">
           <StackPanel Grid.Row="0" Spacing="6">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <StackPanel Spacing="3">
@@ -585,9 +585,6 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
           </Grid>
-
-          <TextBlock Grid.Row="2" Text="确定键播放选中集 · 返回键收起详情 · 10 秒无操作自动收起"
-                     Classes="tv-muted" FontSize="12" TextWrapping="Wrap" />
         </Grid>
       </Border>
     </Grid>
