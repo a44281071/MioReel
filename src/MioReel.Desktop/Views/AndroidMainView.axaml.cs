@@ -856,10 +856,11 @@ public partial class AndroidMainView : UserControl
         }
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var focusedButton = focused as Avalonia.Controls.Button;
         if (focused is null
             || ReferenceEquals(focused, PlayerRoot)
-            || focused is not Avalonia.Controls.Button
-            || focused.DataContext is EpisodeOptionViewModel)
+            || focusedButton is null
+            || focusedButton.DataContext is EpisodeOptionViewModel)
         {
             SkipToNextRecommendationButton.Focus();
         }
