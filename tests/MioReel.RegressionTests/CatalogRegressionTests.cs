@@ -55,16 +55,16 @@ internal static class CatalogRegressionTests
 
         var pendingPage = new TaskCompletionSource<CatalogPageResult>();
         source = new CatalogSource((_, page, _) => page == 1
-            ? Task.FromResult(new CatalogPageResult(Items(1, 30), true, true))
+            ? Task.FromResult(new CatalogPageResult(Items(1, 10), true, true))
             : pendingPage.Task);
         vm = CreateCategory(source);
         await WaitUntil(() => source.Requests.Count == 2);
         var more = vm.LoadMoreCatalogCommand.Execute().ToTask();
         Assert(source.Requests.Count(x => x.Page == 2) == 1, "首屏预取期间加载更多不会重复请求同页");
-        pendingPage.SetResult(new CatalogPageResult(Items(25, 30), false, true));
+        pendingPage.SetResult(new CatalogPageResult(Items(15, 30), false, true));
         await more;
         await WaitUntil(() => !vm.IsLoadingMoreCatalog && !vm.IsLoadingCatalog);
-        Assert(vm.ExploreCards.Count == 54, "自动预取与加载更多交错时剧目保持唯一");
+        Assert(vm.ExploreCards.Count == 40, "自动预取与加载更多交错时剧目保持唯一");
         AssertRows(vm, "自动预取后显示行没有重复剧目");
 
         var stalePage = new TaskCompletionSource<CatalogPageResult>();

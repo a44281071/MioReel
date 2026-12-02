@@ -257,7 +257,9 @@ public partial class AndroidMainView : UserControl
 
     private void OnEpisodeRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (!_focusCurrentEpisodePending)
+        // “跳到下一个推荐视频”期间只允许焦点留在该按钮上，
+        // 分集行异步重建不能把焦点拉到当前集。
+        if (!_focusCurrentEpisodePending || _recommendationFocusPending)
             return;
 
         Dispatcher.UIThread.Post(FocusCurrentPlayerEpisode, DispatcherPriority.Loaded);
@@ -265,7 +267,12 @@ public partial class AndroidMainView : UserControl
 
     private void OnExploreCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_focusedExploreSeriesId is null || _exploreFocusRestoreQueued)
+        // 加载更多只是往列表尾部追加内容；不要因为集合变化再次设置焦点。
+        // 否则虚拟化容器重建时会把用户刚移到的卡片抢回旧位置。
+        if (_viewModel.IsLoadingCatalog
+            || _viewModel.IsLoadingMoreCatalog
+            || _focusedExploreSeriesId is null
+            || _exploreFocusRestoreQueued)
             return;
 
         _exploreFocusRestoreQueued = true;
@@ -277,6 +284,8 @@ public partial class AndroidMainView : UserControl
         _exploreFocusRestoreQueued = false;
         var seriesId = _focusedExploreSeriesId;
         if (seriesId is null
+            || _viewModel.IsLoadingCatalog
+            || _viewModel.IsLoadingMoreCatalog
             || !_viewModel.IsExploreActive
             || _viewModel.Player.IsOpen
             || !IsEffectivelyVisible)
@@ -285,9 +294,10 @@ public partial class AndroidMainView : UserControl
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
         // 只要焦点仍在某张卡片上（包括用户已经用方向键移到下一张），
         // 就不要把焦点抢回旧卡片；恢复只针对焦点暂时落到列表容器/空的情况。
-        if (focused is Avalonia.Controls.Button { DataContext: DramaCardViewModel } focusedCard
-            && focusedCard is Visual focusedVisual
-            && ExploreVirtualizedList.IsVisualAncestorOf(focusedVisual))
+        var focusedButton = focused as Avalonia.Controls.Button
+            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+        if (focusedButton?.DataContext is DramaCardViewModel
+            && ExploreVirtualizedList.IsVisualAncestorOf(focusedButton))
             return;
 
         var target = ExploreVirtualizedList.GetVisualDescendants()
@@ -357,6 +367,14 @@ public partial class AndroidMainView : UserControl
             or nameof(MainWindowViewModel.HasMoreCatalog))
         {
             Dispatcher.UIThread.Post(AttachExploreScrollViewer);
+        }
+
+        // 分页结束只处理“焦点确实丢了”的情况；如果焦点仍在卡片上，
+        // RestoreExploreFocus 会直接返回，不会改变用户当前选中项。
+        if (e.PropertyName == nameof(MainWindowViewModel.IsLoadingMoreCatalog)
+            && !_viewModel.IsLoadingMoreCatalog)
+        {
+            Dispatcher.UIThread.Post(RestoreExploreFocus, DispatcherPriority.Loaded);
         }
 
         // 分页完成后不再自动再预取一页，避免一次加载触发连续加载和列表重建。
@@ -535,7 +553,6 @@ public partial class AndroidMainView : UserControl
                     && _viewModel.Player.IsDetailsVisible
                     && _recommendationFocusPending)
                 {
-                    _recommendationFocusPending = false;
                     _focusCurrentEpisodePending = false;
                     _recommendationFocusTimeout.Stop();
                     ResetPlayerDetailsIdleTimer();
@@ -712,6 +729,12 @@ public partial class AndroidMainView : UserControl
 
     private async void FocusCurrentPlayerEpisode()
     {
+        if (_recommendationFocusPending)
+        {
+            _focusCurrentEpisodePending = false;
+            return;
+        }
+
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
         {
             _focusCurrentEpisodePending = false;
@@ -758,6 +781,12 @@ public partial class AndroidMainView : UserControl
         // 比按行高估算偏移更可靠（集数行高度可能随字体/缩放变化）。
         PlayerEpisodeList.ScrollIntoView(rowIndex);
         await Task.Delay(80);
+        if (_recommendationFocusPending)
+        {
+            _focusCurrentEpisodePending = false;
+            return;
+        }
+
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
             return;
 
@@ -795,24 +824,48 @@ public partial class AndroidMainView : UserControl
         _recommendationFocusTimeout.Stop();
         _recommendationFocusTimeout.Start();
         ResetPlayerDetailsIdleTimer();
+        SkipToNextRecommendationButton.Focus();
     }
 
     private async void RestoreRecommendationFocusAsync()
     {
-        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        if (!_recommendationFocusPending)
             return;
+
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        {
+            _recommendationFocusPending = false;
+            _recommendationFocusTimeout.Stop();
+            return;
+        }
 
         SkipToNextRecommendationButton.Focus();
 
-        // 详情内容（集数行）可能在下一轮布局中重建，延迟再确认一次；
-        // 只有焦点仍落在播放器空白处/非按钮上时才纠正，避免抢走用户刚移动的焦点。
+        // 推荐切换会清空并异步重建分集行。等布局稳定后再确认一次：
+        // 只有焦点被布局/虚拟化抢到空白、播放器根节点或分集按钮时才纠正；
+        // 用户主动移动到其它操作按钮时保持用户选择。
         await Task.Delay(180);
-        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        if (!_recommendationFocusPending)
             return;
 
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        {
+            _recommendationFocusPending = false;
+            _recommendationFocusTimeout.Stop();
+            return;
+        }
+
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        if (focused is null || ReferenceEquals(focused, PlayerRoot) || focused is not Avalonia.Controls.Button)
+        if (focused is null
+            || ReferenceEquals(focused, PlayerRoot)
+            || focused is not Avalonia.Controls.Button
+            || focused.DataContext is EpisodeOptionViewModel)
+        {
             SkipToNextRecommendationButton.Focus();
+        }
+
+        _recommendationFocusPending = false;
+        _recommendationFocusTimeout.Stop();
     }
 
     /// <summary>

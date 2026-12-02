@@ -15,7 +15,6 @@ public sealed class MainWindowViewModel : ReactiveObject
     private const int CategoryPageSize = 100;
     private const int HomeFeedPageSize = 60;
     private const int RankingPageSize = 60;
-    private const int CategoryInitialItemTarget = 48;
     private const int InitialFillExtraPageLimit = 3;
 
     private readonly IDramaCatalogService _catalog;
@@ -1127,7 +1126,7 @@ public sealed class MainWindowViewModel : ReactiveObject
             var extraPages = 0;
             while (!cts.IsCancellationRequested
                    && HasMoreCatalog
-                   && ExploreCards.Count + fillItems.Count < CategoryInitialItemTarget
+                   && ExploreCards.Count + fillItems.Count < InitialFillItemTarget
                    && extraPages < InitialFillExtraPageLimit)
             {
                 var nextPage = _catalogPage + 1;
@@ -1320,27 +1319,39 @@ public sealed class MainWindowViewModel : ReactiveObject
     {
         if (IsLoadingCatalog || IsLoadingMoreCatalog || !HasMoreCatalog) return;
 
-        switch (_activeHomeTab)
+        // 三种栏目共用同一个“加载中”锁：同一时刻只允许一页在途，
+        // 焦点连续移动时后来的请求会被这个锁合并掉。
+        var activeCts = _catalogCts;
+        if (activeCts is null) return;
+
+        IsLoadingMoreCatalog = true;
+        try
         {
-            case HomeTab.Recommend:
-                await LoadMoreRecommendAsync();
-                break;
-            case HomeTab.Ranking:
-                await LoadMoreRankingAsync();
-                break;
-            default:
-                await LoadMoreCategoryAsync();
-                break;
+            switch (_activeHomeTab)
+            {
+                case HomeTab.Recommend:
+                    await LoadMoreRecommendAsync(activeCts);
+                    break;
+                case HomeTab.Ranking:
+                    await LoadMoreRankingAsync(activeCts);
+                    break;
+                default:
+                    await LoadMoreCategoryAsync(activeCts);
+                    break;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_catalogCts, activeCts))
+                IsLoadingMoreCatalog = false;
         }
     }
 
-    private async Task LoadMoreRecommendAsync()
+    private async Task LoadMoreRecommendAsync(CancellationTokenSource activeCts)
     {
-        var activeCts = _catalogCts;
         var activeTab = _activeHomeTab;
-        if (activeCts is null || string.IsNullOrWhiteSpace(_feedScope)) return;
+        if (string.IsNullOrWhiteSpace(_feedScope)) return;
 
-        IsLoadingMoreCatalog = true;
         try
         {
             var nextPage = _catalogPage + 1;
@@ -1381,21 +1392,14 @@ public sealed class MainWindowViewModel : ReactiveObject
         {
             _toast.ShowError("加载更多推荐失败，请稍后重试");
         }
-        finally
-        {
-            if (ReferenceEquals(_catalogCts, activeCts))
-                IsLoadingMoreCatalog = false;
-        }
     }
 
-    private async Task LoadMoreRankingAsync()
+    private async Task LoadMoreRankingAsync(CancellationTokenSource activeCts)
     {
-        var activeCts = _catalogCts;
         var activeTab = _activeHomeTab;
         var boardId = _selectedRankingBoardId;
-        if (activeCts is null || string.IsNullOrWhiteSpace(boardId)) return;
+        if (string.IsNullOrWhiteSpace(boardId)) return;
 
-        IsLoadingMoreCatalog = true;
         try
         {
             var nextPage = _catalogPage + 1;
@@ -1439,67 +1443,44 @@ public sealed class MainWindowViewModel : ReactiveObject
         {
             _toast.ShowError("加载更多榜单失败，请稍后重试");
         }
-        finally
-        {
-            if (ReferenceEquals(_catalogCts, activeCts))
-                IsLoadingMoreCatalog = false;
-        }
     }
 
-    private async Task LoadMoreCategoryAsync()
+    private async Task LoadMoreCategoryAsync(CancellationTokenSource activeCts)
     {
-        IsLoadingMoreCatalog = true;
-        var activeCts = _catalogCts;
         var activeCategory = SelectedCategory;
         var activeTab = _activeHomeTab;
 
         try
         {
-            var historyMap = BuildHistoryMap();
-            var batchItems = new List<DramaItem>();
-            var batchStart = ExploreCards.Count;
-            var lastPageStart = batchStart;
+            if (!IsActiveCatalogRequest(activeCts)
+                || activeTab != _activeHomeTab
+                || activeCategory != SelectedCategory)
+                return;
 
-            for (var step = 0; step < 2 && HasMoreCatalog && batchItems.Count < 24; step++)
+            var nextPage = _catalogPage + 1;
+            var result = await _catalog.GetCatalogPageAsync(
+                activeCategory,
+                nextPage,
+                CategoryPageSize,
+                activeCts.Token);
+
+            if (!IsActiveCatalogRequest(activeCts)
+                || activeTab != _activeHomeTab
+                || activeCategory != SelectedCategory)
+                return;
+
+            IsLiveSource = result.IsLiveGateway;
+            if (result.Items.Count == 0)
             {
-                if (!IsActiveCatalogRequest(activeCts)
-                    || activeTab != _activeHomeTab
-                    || activeCategory != SelectedCategory)
-                    return;
-
-                var nextPage = _catalogPage + 1;
-                var result = await _catalog.GetCatalogPageAsync(
-                    activeCategory,
-                    nextPage,
-                    CategoryPageSize,
-                    activeCts!.Token);
-
-                if (!IsActiveCatalogRequest(activeCts)
-                    || activeTab != _activeHomeTab
-                    || activeCategory != SelectedCategory)
-                    return;
-
-                IsLiveSource = result.IsLiveGateway;
-                if (result.Items.Count == 0)
-                {
-                    HasMoreCatalog = false;
-                    break;
-                }
-
-                _catalogPage = nextPage;
-                lastPageStart = batchStart + batchItems.Count;
-                batchItems.AddRange(result.Items);
-                HasMoreCatalog = result.HasMore;
-                if (!result.HasMore) break;
+                HasMoreCatalog = false;
+                return;
             }
 
-            if (batchItems.Count > 0)
-            {
-                var added = AppendExploreItems(batchItems, historyMap, lastPageStart);
-                if (added == 0) HasMoreCatalog = false;
-                this.RaisePropertyChanged(nameof(CatalogCountText));
-                RaiseExploreStateProperties();
-            }
+            _catalogPage = nextPage;
+            var added = AppendExploreItems(result.Items, BuildHistoryMap());
+            HasMoreCatalog = result.HasMore && added > 0;
+            this.RaisePropertyChanged(nameof(CatalogCountText));
+            RaiseExploreStateProperties();
         }
         catch (OperationCanceledException)
         {
@@ -1516,11 +1497,6 @@ public sealed class MainWindowViewModel : ReactiveObject
         catch (Exception)
         {
             _toast.ShowError("加载更多剧集失败，请稍后重试");
-        }
-        finally
-        {
-            if (ReferenceEquals(_catalogCts, activeCts))
-                IsLoadingMoreCatalog = false;
         }
     }
 
