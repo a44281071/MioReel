@@ -122,9 +122,11 @@ internal static class CatalogRegressionTests
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
         Assert(small.FeedRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
             "推荐首屏按同一接口自动补足两到三页");
-        Assert(!vm.ShouldPrefetchExploreForFocus(12)
-            && vm.ShouldPrefetchExploreForFocus(13),
-            "预取按上一页实际起点判断，不按名义 page size 反复触发");
+        var prefetchStart = vm.ExploreCards.Count - vm.ExploreColumnCount;
+        Assert(prefetchStart > 0
+            && !vm.ShouldPrefetchExploreForFocus(prefetchStart - 1)
+            && vm.ShouldPrefetchExploreForFocus(prefetchStart),
+            "预取只在焦点进入最后一行时触发，不会在中段上下移动时反复加载");
 
         await vm.SelectHomeTabCommand.Execute(HomeTab.Category).ToTask();
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
@@ -135,6 +137,20 @@ internal static class CatalogRegressionTests
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
         Assert(small.RankingRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
             "榜单首屏按同一接口自动补足两到三页");
+
+        // 网关一页只有少量数据时，一次“加载更多”应连续补页到约三行，
+        // 避免焦点每移动一两张卡片就触发一次分页请求。
+        var batchSource = new CatalogSource((_, page, _) =>
+            Task.FromResult(new CatalogPageResult(Items(page * 100, 4), page < 20, true)));
+        vm = CreateCategory(batchSource);
+        await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
+        var batchStartCount = vm.ExploreCards.Count;
+        var batchStartRequests = batchSource.Requests.Count;
+        await vm.LoadMoreCatalogCommand.Execute().ToTask();
+        await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
+        Assert(batchSource.Requests.Count - batchStartRequests >= 3
+            && vm.ExploreCards.Count - batchStartCount >= vm.ExploreColumnCount * 3,
+            "加载更多一次连续补足约三行内容");
 
         vm = Create(source, settings);
         vm.DefaultQuality = 720;

@@ -47,8 +47,24 @@ public partial class AndroidMainView : UserControl
     private bool _exploreFocusRestoreQueued;
     private bool _recommendationFocusPending;
     private bool _recommendationFocusUserMoved;
+    private bool _recommendationFocusRestoreRunning;
     private bool _focusCurrentEpisodePending;
     private string? _focusedExploreSeriesId;
+    private string? _loadFocusSeriesId;
+    private Vector? _loadFocusOffset;
+    private bool _exploreUserMovedDuringLoad;
+    private int _exploreLoadGeneration;
+    private bool _backExitArmed;
+
+    private void CancelPendingExploreFocusRestore()
+    {
+        if (_loadFocusSeriesId is null && !_exploreUserMovedDuringLoad)
+            return;
+
+        _loadFocusSeriesId = null;
+        _loadFocusOffset = null;
+        _exploreUserMovedDuringLoad = true;
+    }
 
     // Avalonia's compiled XAML requires an accessible parameterless constructor.
     public AndroidMainView()
@@ -70,10 +86,17 @@ public partial class AndroidMainView : UserControl
         _playerDetailsHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _playerDetailsHideTimer.Tick += (_, _) => HidePlayerDetails();
 
-        _recommendationFocusTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        _recommendationFocusTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _recommendationFocusTimeout.Tick += (_, _) =>
         {
             _recommendationFocusTimeout.Stop();
+            if (_recommendationFocusPending
+                && !_recommendationFocusUserMoved
+                && _viewModel.Player.IsOpen
+                && _viewModel.Player.IsDetailsVisible)
+            {
+                SkipToNextRecommendationButton.Focus();
+            }
             _recommendationFocusPending = false;
         };
 
@@ -238,6 +261,13 @@ public partial class AndroidMainView : UserControl
 
     private void OnExploreGotFocus(object? sender, FocusChangedEventArgs e)
     {
+        // 加载分页时虚拟化容器可能被回收，焦点控件的 DataContext 会被换成别的剧集。
+        // 在用户没有主动按键前，这种焦点变化一律视为布局副作用，不更新记录。
+        if (_viewModel.IsLoadingMoreCatalog
+            && _loadFocusSeriesId is not null
+            && !_exploreUserMovedDuringLoad)
+            return;
+
         if (e.NewFocusedElement is Visual focused
             && (ReferenceEquals(focused, ExploreVirtualizedList) || ExploreVirtualizedList.IsVisualAncestorOf(focused)))
         {
@@ -247,7 +277,6 @@ public partial class AndroidMainView : UserControl
                  ?? focused.FindAncestorOfType<Avalonia.Controls.Button>())?.DataContext is DramaCardViewModel card)
             {
                 _focusedExploreSeriesId = card.Drama.SeriesId;
-                QueueExplorePrefetchCheck();
             }
             return;
         }
@@ -309,6 +338,182 @@ public partial class AndroidMainView : UserControl
         target?.Focus();
     }
 
+    private async Task RestoreExploreFocusAfterLoadAsync(int generation)
+    {
+        if (generation != _exploreLoadGeneration)
+            return;
+
+        var seriesId = _loadFocusSeriesId;
+        var offset = _loadFocusOffset;
+        var userMoved = _exploreUserMovedDuringLoad;
+        _loadFocusSeriesId = null;
+        _loadFocusOffset = null;
+        _exploreUserMovedDuringLoad = false;
+
+        if (seriesId is null
+            || userMoved
+            || !_viewModel.IsExploreActive
+            || _viewModel.Player.IsOpen
+            || !IsEffectivelyVisible)
+            return;
+
+        // 加载期间如果用户主动移动了焦点，就以用户选择为准，不再拉回旧卡片。
+        if (string.Equals(GetFocusedExploreSeriesId(), seriesId, StringComparison.Ordinal))
+        {
+            RestoreExploreOffset(offset);
+            return;
+        }
+
+        var rowIndex = _viewModel.FindExploreRowIndex(seriesId);
+        if (rowIndex < 0)
+            return;
+
+        // 追加分页后虚拟化容器可能已把焦点复用到别的卡片上。
+        // 先尝试直接找原卡片；找不到就滚动到原行，等容器实现后再聚焦。
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (generation != _exploreLoadGeneration
+                || _viewModel.IsLoadingMoreCatalog
+                || !_viewModel.IsExploreActive
+                || _viewModel.Player.IsOpen
+                || !IsEffectivelyVisible)
+                return;
+
+            var target = FindExploreCardButton(seriesId);
+            if (target is not null)
+            {
+                target.Focus();
+                return;
+            }
+
+            ExploreVirtualizedList.ScrollIntoView(rowIndex);
+            await Task.Delay(60);
+        }
+    }
+
+    private void RestoreExploreOffset(Vector? offset)
+    {
+        if (offset is not { } expected || _exploreScrollViewer is null)
+            return;
+
+        var current = _exploreScrollViewer.Offset;
+        if (Math.Abs(current.Y - expected.Y) > 1)
+            _exploreScrollViewer.Offset = new Vector(current.X, expected.Y);
+    }
+
+    private string? GetFocusedExploreSeriesId()
+    {
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var button = focused as Avalonia.Controls.Button
+            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+        if (button?.DataContext is DramaCardViewModel card
+            && ExploreVirtualizedList.IsVisualAncestorOf(button))
+            return card.Drama.SeriesId;
+        return null;
+    }
+
+    private Avalonia.Controls.Button? FindExploreCardButton(string seriesId) =>
+        ExploreVirtualizedList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(x => x.DataContext is DramaCardViewModel card
+                                 && string.Equals(card.Drama.SeriesId, seriesId, StringComparison.Ordinal));
+
+    private bool HandleExploreVerticalKey(bool moveDown)
+    {
+        if (_viewModel.Player.IsOpen || !_viewModel.IsExploreActive)
+            return false;
+
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var button = focused as Avalonia.Controls.Button
+            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+
+        if (button?.DataContext is DramaCardViewModel card
+            && ExploreVirtualizedList.IsVisualAncestorOf(button))
+        {
+            var index = _viewModel.FindExploreItemIndex(card.Drama.SeriesId);
+            if (index < 0)
+                return false;
+
+            var columns = _viewModel.ExploreColumnCount;
+            if (!moveDown && index < columns)
+            {
+                // 已经在第一行，再向上才离开列表进入视频分类行。
+                FocusSelectedHomeTab();
+                return true;
+            }
+
+            var target = index + (moveDown ? columns : -columns);
+            if (target < 0)
+            {
+                FocusSelectedHomeTab();
+                return true;
+            }
+
+            if (target >= _viewModel.ExploreCards.Count)
+            {
+                // 到达列表末尾：保持当前卡片焦点并预取下一页，不跳出去。
+                if (moveDown)
+                    QueueExplorePrefetchCheck();
+                return true;
+            }
+
+            FocusExploreCardAt(target);
+            if (moveDown)
+                QueueExplorePrefetchCheck();
+            return true;
+        }
+
+        // 焦点暂时落在虚拟化列表容器上时，向上回到分类行，向下回到第一张卡片。
+        if (focused is Visual visual
+            && (ReferenceEquals(visual, ExploreVirtualizedList)
+                || ExploreVirtualizedList.IsVisualAncestorOf(visual)))
+        {
+            if (!moveDown)
+            {
+                FocusSelectedHomeTab();
+                return true;
+            }
+
+            if (_viewModel.ExploreCards.Count > 0)
+                FocusExploreCardAt(0);
+            return true;
+        }
+
+        return false;
+    }
+
+    private async void FocusExploreCardAt(int index)
+    {
+        if (index < 0 || index >= _viewModel.ExploreCards.Count)
+            return;
+
+        var seriesId = _viewModel.ExploreCards[index].Drama.SeriesId;
+        _focusedExploreSeriesId = seriesId;
+        if (_viewModel.IsLoadingMoreCatalog)
+        {
+            // 用户已经移动到新的目标卡片，加载完成后以这张卡片为准。
+            _loadFocusSeriesId = seriesId;
+            _loadFocusOffset = null;
+            _exploreUserMovedDuringLoad = false;
+        }
+
+        var target = FindExploreCardButton(seriesId);
+        if (target is not null)
+        {
+            target.Focus();
+            return;
+        }
+
+        var rowIndex = index / _viewModel.ExploreColumnCount;
+        ExploreVirtualizedList.ScrollIntoView(rowIndex);
+        await Task.Delay(50);
+
+        if (_viewModel.Player.IsOpen || !_viewModel.IsExploreActive)
+            return;
+
+        FindExploreCardButton(seriesId)?.Focus();
+    }
+
     private void QueueExplorePrefetchCheck()
     {
         if (_isExplorePrefetchQueued) return;
@@ -342,9 +547,23 @@ public partial class AndroidMainView : UserControl
             return;
 
         _isCheckingExplorePrefetch = true;
+        _exploreLoadGeneration++;
+        _loadFocusSeriesId = focusedCard.Drama.SeriesId;
+        _loadFocusOffset = _exploreScrollViewer?.Offset;
+        _exploreUserMovedDuringLoad = false;
         try
         {
-            await _viewModel.LoadMoreCatalogCommand.Execute().ToTask();
+            var loadTask = _viewModel.LoadMoreCatalogCommand.Execute().ToTask();
+            if (!_viewModel.IsLoadingMoreCatalog && loadTask.IsCompleted)
+            {
+                // 锁竞争导致命令没有真正开始分页时，不要留下旧的焦点快照。
+                _loadFocusSeriesId = null;
+                _loadFocusOffset = null;
+                _exploreUserMovedDuringLoad = false;
+                return;
+            }
+
+            await loadTask;
         }
         finally
         {
@@ -358,6 +577,11 @@ public partial class AndroidMainView : UserControl
             or nameof(MainWindowViewModel.SelectedHomeTab)
             or nameof(MainWindowViewModel.SelectedRankingBoardId))
         {
+            // 切换栏目/分类/榜单后旧列表已失效，不能再按旧剧集恢复焦点。
+            _exploreLoadGeneration++;
+            _loadFocusSeriesId = null;
+            _loadFocusOffset = null;
+            _exploreUserMovedDuringLoad = false;
             Dispatcher.UIThread.Post(() =>
             {
                 if (_exploreScrollViewer is not null)
@@ -368,6 +592,15 @@ public partial class AndroidMainView : UserControl
         if (e.PropertyName is nameof(MainWindowViewModel.IsLoadingCatalog)
             or nameof(MainWindowViewModel.HasMoreCatalog))
         {
+            if (e.PropertyName == nameof(MainWindowViewModel.IsLoadingCatalog)
+                && _viewModel.IsLoadingCatalog)
+            {
+                // 刷新/切换列表时旧焦点快照已失效，避免刷新完成后跳回旧剧集。
+                _exploreLoadGeneration++;
+                _loadFocusSeriesId = null;
+                _loadFocusOffset = null;
+                _exploreUserMovedDuringLoad = false;
+            }
             Dispatcher.UIThread.Post(AttachExploreScrollViewer);
         }
 
@@ -376,7 +609,10 @@ public partial class AndroidMainView : UserControl
         if (e.PropertyName == nameof(MainWindowViewModel.IsLoadingMoreCatalog)
             && !_viewModel.IsLoadingMoreCatalog)
         {
-            Dispatcher.UIThread.Post(RestoreExploreFocus, DispatcherPriority.Loaded);
+            var generation = _exploreLoadGeneration;
+            Dispatcher.UIThread.Post(
+                () => _ = RestoreExploreFocusAfterLoadAsync(generation),
+                DispatcherPriority.Loaded);
         }
 
         // 分页完成后不再自动再预取一页，避免一次加载触发连续加载和列表重建。
@@ -391,6 +627,14 @@ public partial class AndroidMainView : UserControl
 
     public bool HandleBack()
     {
+        if (ExitConfirmOverlay.IsVisible)
+        {
+            HideExitConfirm();
+            return true;
+        }
+
+        CancelPendingExploreFocusRestore();
+
         if (_viewModel.Player.IsOpen)
         {
             if (_viewModel.Player.IsDetailsVisible)
@@ -403,12 +647,42 @@ public partial class AndroidMainView : UserControl
         // Leave the search box (and dismiss the IME) before letting Back exit the app.
         if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox)
         {
+            _backExitArmed = true;
             NavExploreButton.Focus();
             return true;
         }
 
-        return false;
+        // 第一次返回键只把焦点移回默认位置，第二次才弹退出确认，
+        // 避免列表/分页里连续按返回键时直接退出应用。
+        if (!_backExitArmed)
+        {
+            _backExitArmed = true;
+            NavExploreButton.Focus();
+            return true;
+        }
+
+        ShowExitConfirm();
+        return true;
     }
+
+    private void ShowExitConfirm()
+    {
+        _backExitArmed = false;
+        ExitConfirmOverlay.IsVisible = true;
+        Dispatcher.UIThread.Post(() => ExitCancelButton.Focus(), DispatcherPriority.Loaded);
+    }
+
+    private void HideExitConfirm()
+    {
+        _backExitArmed = false;
+        ExitConfirmOverlay.IsVisible = false;
+        NavExploreButton.Focus();
+    }
+
+    private void OnExitCancelClick(object? sender, RoutedEventArgs e) => HideExitConfirm();
+
+    private void OnExitConfirmClick(object? sender, RoutedEventArgs e)
+        => MainActivity.Current?.Finish();
 
     public void OnHostPaused()
     {
@@ -428,6 +702,16 @@ public partial class AndroidMainView : UserControl
 
     private bool HandleKey(KeyEvent? e)
     {
+        if (e is { Action: KeyEventActions.Down })
+        {
+            // 用户再次操作后重新计算“返回键是否已经回到默认焦点”。
+            if (e.KeyCode != Keycode.Back)
+                _backExitArmed = false;
+
+            // 用户按键后不再把焦点拉回分页加载前的位置。
+            CancelPendingExploreFocusRestore();
+        }
+
         if (e is { Action: KeyEventActions.Down }
             && !_viewModel.Player.IsOpen
             && _viewModel.IsExploreActive)
@@ -441,13 +725,9 @@ public partial class AndroidMainView : UserControl
                     return true;
                 }
 
-                if (e.KeyCode == Keycode.DpadUp
-                    && (ReferenceEquals(focused, ExploreVirtualizedList)
-                        || ExploreVirtualizedList.IsVisualAncestorOf(focused)))
-                {
-                    FocusSelectedHomeTab();
+                if (e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
+                    && HandleExploreVerticalKey(e.KeyCode == Keycode.DpadDown))
                     return true;
-                }
             }
         }
 
@@ -545,6 +825,7 @@ public partial class AndroidMainView : UserControl
         switch (e.PropertyName)
         {
             case nameof(PlayerViewModel.IsOpen):
+                _backExitArmed = false;
                 if (_viewModel.Player.IsOpen)
                 {
                     _focusCurrentEpisodePending = _viewModel.Player.IsDetailsVisible;
@@ -558,6 +839,9 @@ public partial class AndroidMainView : UserControl
                 else
                 {
                     _focusCurrentEpisodePending = false;
+                    _recommendationFocusPending = false;
+                    _recommendationFocusUserMoved = false;
+                    _recommendationFocusTimeout.Stop();
                     _playerDetailsHideTimer.Stop();
                     MediaPlayer.Stop();
                     _loadedUrl = null;
@@ -593,7 +877,7 @@ public partial class AndroidMainView : UserControl
                     _recommendationFocusTimeout.Stop();
                     ResetPlayerDetailsIdleTimer();
                     Dispatcher.UIThread.Post(
-                        RestoreRecommendationFocusAsync,
+                        () => _ = RestoreRecommendationFocusAsync(),
                         DispatcherPriority.Loaded);
                 }
                 break;
@@ -752,6 +1036,9 @@ public partial class AndroidMainView : UserControl
     private void HidePlayerDetails()
     {
         _playerDetailsHideTimer.Stop();
+        _recommendationFocusPending = false;
+        _recommendationFocusUserMoved = false;
+        _recommendationFocusTimeout.Stop();
         _viewModel.Player.HideDetails();
         PlayerRoot.Focus();
     }
@@ -854,7 +1141,7 @@ public partial class AndroidMainView : UserControl
 
     private void OnSkipToNextRecommendationClick(object? sender, RoutedEventArgs e)
     {
-        // 命令是异步的，Click 先于 CurrentDrama 更新；记录这次焦点恢复意图。
+        // 先记录焦点保持意图，再执行命令；不能依赖命令执行与 Click 的先后顺序。
         _recommendationFocusPending = true;
         _recommendationFocusUserMoved = false;
         _focusCurrentEpisodePending = false;
@@ -862,51 +1149,48 @@ public partial class AndroidMainView : UserControl
         _recommendationFocusTimeout.Start();
         ResetPlayerDetailsIdleTimer();
         SkipToNextRecommendationButton.Focus();
+        ((ICommand)_viewModel.Player.SkipToNextRecommendationCommand).Execute(null);
+        _ = RestoreRecommendationFocusAsync();
     }
 
-    private async void RestoreRecommendationFocusAsync()
+    private async Task RestoreRecommendationFocusAsync()
     {
-        if (!_recommendationFocusPending)
+        if (!_recommendationFocusPending || _recommendationFocusRestoreRunning)
             return;
 
-        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        _recommendationFocusRestoreRunning = true;
+        try
         {
-            _recommendationFocusPending = false;
-            _recommendationFocusTimeout.Stop();
-            return;
+            // 推荐切换会清空并异步重建分集行，部分低端电视上布局时间超过 1 秒。
+            // 在焦点保持窗口内持续检查，任何布局/虚拟化抢焦点都会被纠正回来；
+            // 一旦用户主动按键，立即停止抢焦点。
+            for (var attempt = 0; attempt < 45 && _recommendationFocusPending; attempt++)
+            {
+                if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+                {
+                    _recommendationFocusPending = false;
+                    _recommendationFocusTimeout.Stop();
+                    return;
+                }
+
+                if (_recommendationFocusUserMoved)
+                {
+                    _recommendationFocusPending = false;
+                    _recommendationFocusTimeout.Stop();
+                    return;
+                }
+
+                var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+                if (!ReferenceEquals(focused, SkipToNextRecommendationButton))
+                    SkipToNextRecommendationButton.Focus();
+
+                await Task.Delay(attempt < 8 ? 60 : 200);
+            }
         }
-
-        SkipToNextRecommendationButton.Focus();
-
-        // 推荐切换会清空并异步重建分集行。等布局稳定后再确认一次：
-        // 只有焦点被布局/虚拟化抢到空白、播放器根节点或分集按钮时才纠正；
-        // 用户主动移动到其它操作按钮时保持用户选择。
-        await Task.Delay(180);
-        if (!_recommendationFocusPending)
-            return;
-
-        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
+        finally
         {
-            _recommendationFocusPending = false;
-            _recommendationFocusTimeout.Stop();
-            return;
+            _recommendationFocusRestoreRunning = false;
         }
-
-        if (!_recommendationFocusUserMoved)
-        {
-            // 用户没有主动移动焦点时，布局/虚拟化不得改变按钮焦点。
-            SkipToNextRecommendationButton.Focus();
-        }
-        else
-        {
-            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-            if (focused is null || ReferenceEquals(focused, PlayerRoot))
-                SkipToNextRecommendationButton.Focus();
-        }
-
-        _recommendationFocusUserMoved = false;
-        _recommendationFocusPending = false;
-        _recommendationFocusTimeout.Stop();
     }
 
     /// <summary>
@@ -916,6 +1200,12 @@ public partial class AndroidMainView : UserControl
     /// </summary>
     private void OnBrowseKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key is Key.Up or Key.Down or Key.Left or Key.Right or Key.Enter or Key.Space)
+        {
+            _backExitArmed = false;
+            CancelPendingExploreFocusRestore();
+        }
+
         if (_viewModel.Player.IsOpen || !_viewModel.IsExploreActive)
             return;
 
@@ -935,14 +1225,8 @@ public partial class AndroidMainView : UserControl
             return;
         }
 
-        if (e.Key == Key.Up
-            && (ReferenceEquals(focused, ExploreVirtualizedList)
-                || ExploreVirtualizedList.IsVisualAncestorOf(focused)))
-        {
-            // 视频列表向上同样固定回到视频分类行，而不是跳过它去功能行。
-            FocusSelectedHomeTab();
+        if (HandleExploreVerticalKey(e.Key == Key.Down))
             e.Handled = true;
-        }
     }
 
     private void FocusSelectedHomeTab()

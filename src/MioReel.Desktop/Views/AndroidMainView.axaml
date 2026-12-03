@@ -558,8 +558,7 @@
             </Grid>
             <Button x:Name="SkipToNextRecommendationButton" Classes="tv"
                     Content="跳到下一个推荐视频" HorizontalAlignment="Stretch"
-                    Click="OnSkipToNextRecommendationClick"
-                    Command="{Binding Player.SkipToNextRecommendationCommand}" />
+                    Click="OnSkipToNextRecommendationClick" />
           </StackPanel>
 
           <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="6">
@@ -589,6 +588,25 @@
             </ItemsControl>
           </Grid>
         </Grid>
+      </Border>
+    </Grid>
+
+    <!-- 返回键二次确认：第一次回到默认焦点，第二次才显示退出确认。 -->
+    <Grid x:Name="ExitConfirmOverlay" IsVisible="False" Background="#B8000000">
+      <Border Background="#171D29" BorderBrush="#2A3346" BorderThickness="1"
+              CornerRadius="16" Padding="28" MaxWidth="520"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="16">
+          <TextBlock Text="退出妙妙短剧？" Classes="tv-h2" />
+          <TextBlock Text="选择“退出”将关闭应用；按返回键取消。"
+                     Classes="tv-muted" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+            <Button x:Name="ExitCancelButton" Classes="tv" Content="取消"
+                    Click="OnExitCancelClick" />
+            <Button x:Name="ExitConfirmButton" Classes="tv" Content="退出"
+                    Click="OnExitConfirmClick" />
+          </StackPanel>
+        </StackPanel>
       </Border>
     </Grid>
   </Grid>

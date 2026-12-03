@@ -12,10 +12,12 @@ namespace MioReel.Desktop.ViewModels;
 
 public sealed class MainWindowViewModel : ReactiveObject
 {
-    private const int CategoryPageSize = 100;
-    private const int HomeFeedPageSize = 60;
-    private const int RankingPageSize = 60;
+    private const int CategoryPageSize = 120;
+    private const int HomeFeedPageSize = 100;
+    private const int RankingPageSize = 100;
     private const int InitialFillExtraPageLimit = 3;
+    private const int LoadMorePageLimit = 6;
+    private const int LoadMoreRowCount = 3;
 
     private readonly IDramaCatalogService _catalog;
     private readonly IHistoryService _history;
@@ -800,6 +802,8 @@ public sealed class MainWindowViewModel : ReactiveObject
         RebuildExploreRows();
     }
 
+    public int ExploreColumnCount => Math.Max(1, _exploreColumns);
+
     public int FindExploreItemIndex(string seriesId)
     {
         for (var i = 0; i < ExploreCards.Count; i++)
@@ -810,16 +814,22 @@ public sealed class MainWindowViewModel : ReactiveObject
         return -1;
     }
 
+    public int FindExploreRowIndex(string seriesId)
+    {
+        var index = FindExploreItemIndex(seriesId);
+        return index < 0 ? -1 : index / ExploreColumnCount;
+    }
+
     public bool ShouldPrefetchExploreForFocus(int focusedItemIndex)
     {
         if (!HasMoreCatalog || IsLoadingCatalog || IsLoadingMoreCatalog || ExploreCards.Count == 0)
             return false;
 
-        // 用“上一页实际第一条”的位置判断，而不是名义 page size。
-        // 网关经常不按 limit 返回（例如分类一页只有 6 条），
-        // 若按 100/列数算一页，焦点会一直落在“最后一页”并反复触发加载。
+        // 只有焦点进入最后一行时才预取。
+        // 每次加载按三行内容批量补页，因此正常上下移动不会每按一次方向键就触发加载。
+        var triggerDistance = ExploreColumnCount;
         return focusedItemIndex >= 0
-               && focusedItemIndex >= _lastLoadedPageStartItemIndex;
+               && focusedItemIndex >= Math.Max(0, ExploreCards.Count - triggerDistance);
     }
 
     public void UpdateSearchColumns(double availableWidth)
@@ -887,7 +897,9 @@ public sealed class MainWindowViewModel : ReactiveObject
         return added;
     }
 
-    private int InitialFillItemTarget => Math.Max(12, Math.Max(1, _exploreColumns) * 3);
+    private int InitialFillItemTarget => Math.Max(12, ExploreColumnCount * LoadMoreRowCount);
+
+    private int LoadMoreTargetItemCount => Math.Max(12, ExploreColumnCount * LoadMoreRowCount);
 
     /// <summary>
     /// 推荐流首屏经常只返回少量条目（服务端 limit 不等于实际 page size）。
@@ -1352,45 +1364,80 @@ public sealed class MainWindowViewModel : ReactiveObject
         var activeTab = _activeHomeTab;
         if (string.IsNullOrWhiteSpace(_feedScope)) return;
 
+        var batch = new List<DramaItem>();
+        var batchStart = ExploreCards.Count;
+        var lastPageStart = batchStart;
+        var hasMore = HasMoreCatalog;
+        var pages = 0;
         try
         {
-            var nextPage = _catalogPage + 1;
-            var result = await _catalog.GetFeedPageAsync(
-                _feedScope,
-                nextPage,
-                HomeFeedPageSize,
-                activeCts.Token);
-
-            if (activeTab != _activeHomeTab || !IsActiveCatalogRequest(activeCts)) return;
-            IsLiveSource = result.IsLiveGateway;
-            if (result.Items.Count == 0)
+            while (pages < LoadMorePageLimit
+                   && hasMore
+                   && batch.Count < LoadMoreTargetItemCount)
             {
-                HasMoreCatalog = false;
+                var nextPage = _catalogPage + 1;
+                FeedPageResult result;
+                try
+                {
+                    result = await _catalog.GetFeedPageAsync(
+                        _feedScope,
+                        nextPage,
+                        HomeFeedPageSize,
+                        activeCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception) when (!IsActiveCatalogRequest(activeCts))
+                {
+                    return;
+                }
+                catch (GatewayException ex)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError(ex.UserMessage);
+                    hasMore = false;
+                    break;
+                }
+                catch (Exception)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError("加载更多推荐失败，请稍后重试");
+                    hasMore = false;
+                    break;
+                }
+
+                if (activeTab != _activeHomeTab || !IsActiveCatalogRequest(activeCts)) return;
+                IsLiveSource = result.IsLiveGateway;
+                if (result.Items.Count == 0)
+                {
+                    hasMore = false;
+                    break;
+                }
+
+                _catalogPage = nextPage;
+                _feedScope = result.Scope;
+                lastPageStart = batchStart + batch.Count;
+                batch.AddRange(result.Items);
+                pages++;
+                hasMore = result.HasMore;
+            }
+
+            if (batch.Count == 0)
+            {
+                HasMoreCatalog = hasMore;
                 return;
             }
 
-            _catalogPage = nextPage;
-            _feedScope = result.Scope;
-            var added = AppendExploreItems(result.Items, BuildHistoryMap());
-            HasMoreCatalog = result.HasMore && added > 0;
+            var added = AppendExploreItems(batch, BuildHistoryMap(), lastPageStart);
+            HasMoreCatalog = hasMore && added > 0;
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
         }
         catch (OperationCanceledException)
         {
             return;
-        }
-        catch (Exception) when (!IsActiveCatalogRequest(activeCts))
-        {
-            return;
-        }
-        catch (GatewayException ex)
-        {
-            _toast.ShowError(ex.UserMessage);
-        }
-        catch (Exception)
-        {
-            _toast.ShowError("加载更多推荐失败，请稍后重试");
         }
     }
 
@@ -1400,48 +1447,83 @@ public sealed class MainWindowViewModel : ReactiveObject
         var boardId = _selectedRankingBoardId;
         if (string.IsNullOrWhiteSpace(boardId)) return;
 
+        var batch = new List<DramaItem>();
+        var batchStart = ExploreCards.Count;
+        var lastPageStart = batchStart;
+        var hasMore = HasMoreCatalog;
+        var pages = 0;
         try
         {
-            var nextPage = _catalogPage + 1;
-            var result = await _catalog.GetRankingPageAsync(
-                boardId,
-                nextPage,
-                RankingPageSize,
-                activeCts.Token);
-
-            if (activeTab != _activeHomeTab
-                || !IsActiveCatalogRequest(activeCts)
-                || !string.Equals(boardId, _selectedRankingBoardId, StringComparison.Ordinal))
-                return;
-
-            IsLiveSource = result.IsLiveGateway;
-            if (result.Items.Count == 0)
+            while (pages < LoadMorePageLimit
+                   && hasMore
+                   && batch.Count < LoadMoreTargetItemCount)
             {
-                HasMoreCatalog = false;
+                var nextPage = _catalogPage + 1;
+                CatalogPageResult result;
+                try
+                {
+                    result = await _catalog.GetRankingPageAsync(
+                        boardId,
+                        nextPage,
+                        RankingPageSize,
+                        activeCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception) when (!IsActiveCatalogRequest(activeCts))
+                {
+                    return;
+                }
+                catch (GatewayException ex)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError(ex.UserMessage);
+                    hasMore = false;
+                    break;
+                }
+                catch (Exception)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError("加载更多榜单失败，请稍后重试");
+                    hasMore = false;
+                    break;
+                }
+
+                if (activeTab != _activeHomeTab
+                    || !IsActiveCatalogRequest(activeCts)
+                    || !string.Equals(boardId, _selectedRankingBoardId, StringComparison.Ordinal))
+                    return;
+
+                IsLiveSource = result.IsLiveGateway;
+                if (result.Items.Count == 0)
+                {
+                    hasMore = false;
+                    break;
+                }
+
+                _catalogPage = nextPage;
+                lastPageStart = batchStart + batch.Count;
+                batch.AddRange(result.Items);
+                pages++;
+                hasMore = result.HasMore;
+            }
+
+            if (batch.Count == 0)
+            {
+                HasMoreCatalog = hasMore;
                 return;
             }
 
-            _catalogPage = nextPage;
-            var added = AppendExploreItems(result.Items, BuildHistoryMap());
-            HasMoreCatalog = result.HasMore && added > 0;
+            var added = AppendExploreItems(batch, BuildHistoryMap(), lastPageStart);
+            HasMoreCatalog = hasMore && added > 0;
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
         }
         catch (OperationCanceledException)
         {
             return;
-        }
-        catch (Exception) when (!IsActiveCatalogRequest(activeCts))
-        {
-            return;
-        }
-        catch (GatewayException ex)
-        {
-            _toast.ShowError(ex.UserMessage);
-        }
-        catch (Exception)
-        {
-            _toast.ShowError("加载更多榜单失败，请稍后重试");
         }
     }
 
@@ -1450,53 +1532,88 @@ public sealed class MainWindowViewModel : ReactiveObject
         var activeCategory = SelectedCategory;
         var activeTab = _activeHomeTab;
 
+        var batch = new List<DramaItem>();
+        var batchStart = ExploreCards.Count;
+        var lastPageStart = batchStart;
+        var hasMore = HasMoreCatalog;
+        var pages = 0;
         try
         {
-            if (!IsActiveCatalogRequest(activeCts)
-                || activeTab != _activeHomeTab
-                || activeCategory != SelectedCategory)
-                return;
-
-            var nextPage = _catalogPage + 1;
-            var result = await _catalog.GetCatalogPageAsync(
-                activeCategory,
-                nextPage,
-                CategoryPageSize,
-                activeCts.Token);
-
-            if (!IsActiveCatalogRequest(activeCts)
-                || activeTab != _activeHomeTab
-                || activeCategory != SelectedCategory)
-                return;
-
-            IsLiveSource = result.IsLiveGateway;
-            if (result.Items.Count == 0)
+            while (pages < LoadMorePageLimit
+                   && hasMore
+                   && batch.Count < LoadMoreTargetItemCount)
             {
-                HasMoreCatalog = false;
+                if (!IsActiveCatalogRequest(activeCts)
+                    || activeTab != _activeHomeTab
+                    || activeCategory != SelectedCategory)
+                    return;
+
+                var nextPage = _catalogPage + 1;
+                CatalogPageResult result;
+                try
+                {
+                    result = await _catalog.GetCatalogPageAsync(
+                        activeCategory,
+                        nextPage,
+                        CategoryPageSize,
+                        activeCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception) when (!IsActiveCatalogRequest(activeCts))
+                {
+                    return;
+                }
+                catch (GatewayException ex)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError(ex.UserMessage);
+                    hasMore = false;
+                    break;
+                }
+                catch (Exception)
+                {
+                    if (batch.Count == 0)
+                        _toast.ShowError("加载更多剧集失败，请稍后重试");
+                    hasMore = false;
+                    break;
+                }
+
+                if (!IsActiveCatalogRequest(activeCts)
+                    || activeTab != _activeHomeTab
+                    || activeCategory != SelectedCategory)
+                    return;
+
+                IsLiveSource = result.IsLiveGateway;
+                if (result.Items.Count == 0)
+                {
+                    hasMore = false;
+                    break;
+                }
+
+                _catalogPage = nextPage;
+                lastPageStart = batchStart + batch.Count;
+                batch.AddRange(result.Items);
+                pages++;
+                hasMore = result.HasMore;
+            }
+
+            if (batch.Count == 0)
+            {
+                HasMoreCatalog = hasMore;
                 return;
             }
 
-            _catalogPage = nextPage;
-            var added = AppendExploreItems(result.Items, BuildHistoryMap());
-            HasMoreCatalog = result.HasMore && added > 0;
+            var added = AppendExploreItems(batch, BuildHistoryMap(), lastPageStart);
+            HasMoreCatalog = hasMore && added > 0;
             this.RaisePropertyChanged(nameof(CatalogCountText));
             RaiseExploreStateProperties();
         }
         catch (OperationCanceledException)
         {
             return;
-        }
-        catch (Exception) when (!IsActiveCatalogRequest(activeCts))
-        {
-            return;
-        }
-        catch (GatewayException ex)
-        {
-            _toast.ShowError(ex.UserMessage);
-        }
-        catch (Exception)
-        {
-            _toast.ShowError("加载更多剧集失败，请稍后重试");
         }
     }
 
