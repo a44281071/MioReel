@@ -72,9 +72,37 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $publishDir = Join-Path $repoRoot "src/MioReel.Desktop/bin/$Configuration/$framework/publish"
-$apk = Get-ChildItem -LiteralPath $publishDir -Filter '*Signed.apk' |
+$apk = Get-ChildItem -LiteralPath $publishDir -Filter 'com.mioreel.tv-Signed.apk' |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
+
+# 构建产物默认叫 com.mioreel.tv-Signed.apk；发布文件名末尾补上 versionCode，
+# 例如 22 -> com.mioreel.tv-Signed22.apk，方便区分不同版本。
+$resolvedVersionCode = $VersionCode
+if (-not $resolvedVersionCode) {
+    $projectText = Get-Content -LiteralPath $project -Raw
+    $versionMatch = [regex]::Match(
+        $projectText,
+        '<ApplicationVersion>\s*(\d+)\s*</ApplicationVersion>')
+    if ($versionMatch.Success) {
+        $resolvedVersionCode = $versionMatch.Groups[1].Value
+    }
+}
+
+if ($apk -and $resolvedVersionCode) {
+    $versionedApk = Join-Path $publishDir "com.mioreel.tv-Signed$resolvedVersionCode.apk"
+    if ($apk.FullName -ne $versionedApk) {
+        Move-Item -LiteralPath $apk.FullName -Destination $versionedApk -Force
+    }
+    $apk = Get-Item -LiteralPath $versionedApk
+}
+elseif (-not $apk -and $resolvedVersionCode) {
+    # 重复执行脚本但构建未重新产出基础文件名时，直接复用已带版本号的文件。
+    $versionedApk = Join-Path $publishDir "com.mioreel.tv-Signed$resolvedVersionCode.apk"
+    if (Test-Path -LiteralPath $versionedApk) {
+        $apk = Get-Item -LiteralPath $versionedApk
+    }
+}
 
 if (-not $apk) {
     throw "APK not found under $publishDir"
