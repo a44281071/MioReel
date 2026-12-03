@@ -31,8 +31,8 @@
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <AndroidCreatePackagePerAbi>false</AndroidCreatePackagePerAbi>
     <ApplicationId>com.mioreel.tv</ApplicationId>
-    <ApplicationVersion>21</ApplicationVersion>
-    <ApplicationDisplayVersion>2.1.16</ApplicationDisplayVersion>
+    <ApplicationVersion>22</ApplicationVersion>
+    <ApplicationDisplayVersion>2.1.17</ApplicationDisplayVersion>
     <AndroidManifest>Properties\AndroidManifest.xml</AndroidManifest>
   </PropertyGroup>
 

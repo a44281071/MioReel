@@ -457,9 +457,10 @@ public partial class AndroidMainView : UserControl
                 return true;
             }
 
-            FocusExploreCardAt(target);
-            if (moveDown)
-                QueueExplorePrefetchCheck();
+            // 分页检查必须等目标卡片真正拿到焦点后再做。
+            // 目标行尚未实现时 FocusExploreCardAt 会先滚动再异步聚焦，
+            // 若提前检查，焦点可能正处于 null，导致最后一行漏触发加载。
+            FocusExploreCardAt(target, prefetchAfterFocus: moveDown);
             return true;
         }
 
@@ -482,7 +483,7 @@ public partial class AndroidMainView : UserControl
         return false;
     }
 
-    private async void FocusExploreCardAt(int index)
+    private async void FocusExploreCardAt(int index, bool prefetchAfterFocus = false)
     {
         if (index < 0 || index >= _viewModel.ExploreCards.Count)
             return;
@@ -501,6 +502,8 @@ public partial class AndroidMainView : UserControl
         if (target is not null)
         {
             target.Focus();
+            if (prefetchAfterFocus)
+                QueueExplorePrefetchCheck();
             return;
         }
 
@@ -512,6 +515,8 @@ public partial class AndroidMainView : UserControl
             return;
 
         FindExploreCardButton(seriesId)?.Focus();
+        if (prefetchAfterFocus)
+            QueueExplorePrefetchCheck();
     }
 
     private void QueueExplorePrefetchCheck()
