@@ -218,8 +218,11 @@
                                            Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" MaxLines="1" />
                               </Border>
                             </Grid>
-                            <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
-                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
+                            <!-- 卡片标题超出宽度时，在卡片获得焦点后滚动展示完整名称。 -->
+                            <controls:MarqueeText Width="105">
+                              <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
+                                         TextWrapping="NoWrap" TextTrimming="None" />
+                            </controls:MarqueeText>
                           </StackPanel>
                         </Button>
                       </DataTemplate>
