@@ -122,11 +122,12 @@ internal static class CatalogRegressionTests
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);
         Assert(small.FeedRequests.Count is >= 2 and <= 4 && vm.ExploreCards.Count >= 12,
             "推荐首屏按同一接口自动补足两到三页");
-        var prefetchStart = vm.ExploreCards.Count - vm.ExploreColumnCount;
+        var prefetchStart = vm.ExploreCards.Count - vm.ExploreColumnCount * 2;
         Assert(prefetchStart > 0
             && !vm.ShouldPrefetchExploreForFocus(prefetchStart - 1)
-            && vm.ShouldPrefetchExploreForFocus(prefetchStart),
-            "预取只在焦点进入最后一行时触发，不会在中段上下移动时反复加载");
+            && vm.ShouldPrefetchExploreForFocus(prefetchStart)
+            && !vm.ShouldPrefetchExploreForFocus(vm.ExploreCards.Count - vm.ExploreColumnCount * 3 - 1),
+            "预取在焦点进入末尾约两行时触发，不会等到最后一两项或在中段反复加载");
 
         await vm.SelectHomeTabCommand.Execute(HomeTab.Category).ToTask();
         await WaitUntil(() => !vm.IsLoadingCatalog && !vm.IsLoadingMoreCatalog);

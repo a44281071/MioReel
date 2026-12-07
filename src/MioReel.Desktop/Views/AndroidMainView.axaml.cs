@@ -54,6 +54,7 @@ public partial class AndroidMainView : UserControl
     private Vector? _loadFocusOffset;
     private bool _exploreUserMovedDuringLoad;
     private int _exploreLoadGeneration;
+    private int _episodeFocusGeneration;
     private bool _backExitArmed;
 
     private void CancelPendingExploreFocusRestore()
@@ -277,6 +278,15 @@ public partial class AndroidMainView : UserControl
                  ?? focused.FindAncestorOfType<Avalonia.Controls.Button>())?.DataContext is DramaCardViewModel card)
             {
                 _focusedExploreSeriesId = card.Drama.SeriesId;
+
+                // 选中项变化（包括左右移动或从分类行进入列表）都检查一次；
+                // 进入末尾约一屏时立即预取，而不是只等向下键。
+                if (!_viewModel.IsLoadingCatalog
+                    && !_viewModel.IsLoadingMoreCatalog
+                    && !_isCheckingExplorePrefetch)
+                {
+                    QueueExplorePrefetchCheck();
+                }
             }
             return;
         }
@@ -449,8 +459,18 @@ public partial class AndroidMainView : UserControl
                 return true;
             }
 
+            var nextRowStart = (index / columns + (moveDown ? 1 : -1)) * columns;
             if (target >= _viewModel.ExploreCards.Count)
             {
+                // 下一行是最后一行且没有当前列（例如最后一行只有 1 项）。
+                // 这时应落到下一行最后一个可用卡片，而不是让方向键完全失效；
+                // 只有确实没有下一行时才保持焦点并预取下一页。
+                if (moveDown && nextRowStart < _viewModel.ExploreCards.Count)
+                {
+                    FocusExploreCardAt(_viewModel.ExploreCards.Count - 1, prefetchAfterFocus: true);
+                    return true;
+                }
+
                 // 到达列表末尾：保持当前卡片焦点并预取下一页，不跳出去。
                 if (moveDown)
                     QueueExplorePrefetchCheck();
@@ -548,7 +568,7 @@ public partial class AndroidMainView : UserControl
             return;
 
         var itemIndex = _viewModel.FindExploreItemIndex(focusedCard.Drama.SeriesId);
-        if (!_viewModel.ShouldPrefetchExploreForFocus(itemIndex))
+        if (!_viewModel.ShouldPrefetchExploreForFocus(itemIndex, GetExplorePrefetchLeadRows()))
             return;
 
         _isCheckingExplorePrefetch = true;
@@ -574,6 +594,29 @@ public partial class AndroidMainView : UserControl
         {
             _isCheckingExplorePrefetch = false;
         }
+    }
+
+    /// <summary>
+    /// 按电视实际可视区域计算提前量：大约一屏能显示几行，就提前几行预取。
+    /// 最低两行，避免首屏只有一两行时用户一按方向键就走到末尾。
+    /// </summary>
+    private int GetExplorePrefetchLeadRows()
+    {
+        const int fallback = 2;
+        if (_exploreScrollViewer is null || _viewModel.ExploreCards.Count == 0)
+            return fallback;
+
+        var card = ExploreVirtualizedList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(x => x.DataContext is DramaCardViewModel
+                                 && ExploreVirtualizedList.IsVisualAncestorOf(x)
+                                 && x.Bounds.Height > 0);
+        var rowHeight = card is { Bounds.Height: > 0 } ? card.Bounds.Height + 8 : 0;
+        if (rowHeight <= 0)
+            return fallback;
+
+        var visibleRows = (int)Math.Floor(_exploreScrollViewer.Viewport.Height / rowHeight);
+        return Math.Clamp(visibleRows, fallback, 6);
     }
 
     private void OnCatalogStateChanged(object? sender, PropertyChangedEventArgs e)
@@ -797,6 +840,13 @@ public partial class AndroidMainView : UserControl
             {
                 ResetPlayerDetailsIdleTimer();
             }
+
+            // 分集列表使用虚拟化行，Avalonia 默认的空间导航在行未实现时
+            // 容易跳空或跳到面板外；这里按 5 列网格显式上下移动。
+            if ((e.KeyCode is Keycode.DpadUp or Keycode.DpadDown)
+                && HandleEpisodeVerticalKey(e.KeyCode == Keycode.DpadDown))
+                return true;
+
             return false;
         }
 
@@ -846,6 +896,7 @@ public partial class AndroidMainView : UserControl
                     _focusCurrentEpisodePending = false;
                     _recommendationFocusPending = false;
                     _recommendationFocusUserMoved = false;
+                    _episodeFocusGeneration++;
                     _recommendationFocusTimeout.Stop();
                     _playerDetailsHideTimer.Stop();
                     MediaPlayer.Stop();
@@ -1044,6 +1095,7 @@ public partial class AndroidMainView : UserControl
         _recommendationFocusPending = false;
         _recommendationFocusUserMoved = false;
         _recommendationFocusTimeout.Stop();
+        _episodeFocusGeneration++;
         _viewModel.Player.HideDetails();
         PlayerRoot.Focus();
     }
@@ -1140,7 +1192,109 @@ public partial class AndroidMainView : UserControl
             .OfType<Avalonia.Controls.Button>()
             .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel);
 
-    
+    private Avalonia.Controls.Button? FindEpisodeButton(EpisodeOptionViewModel episode) =>
+        PlayerEpisodeList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Button>()
+            .FirstOrDefault(x => ReferenceEquals(x.DataContext, episode));
+
+    /// <summary>
+    /// 分集列表按每行 5 个按钮构成网格。虚拟化只会实现屏幕附近的行，
+    /// 默认空间导航在下一行尚未实现时会失败或跳出面板；这里显式计算目标行，
+    /// 必要时先用 ScrollIntoView 让虚拟化容器创建目标行再聚焦。
+    /// </summary>
+    private bool HandleEpisodeVerticalKey(bool moveDown)
+    {
+        if (!_viewModel.Player.IsDetailsVisible)
+            return false;
+
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var button = focused as Avalonia.Controls.Button
+            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+        if (button?.DataContext is not EpisodeOptionViewModel episode
+            || !PlayerEpisodeList.IsVisualAncestorOf(button))
+            return false;
+
+        var position = FindEpisodePosition(episode);
+        if (position is not { } current)
+            return false;
+
+        if (!moveDown && current.Row == 0)
+        {
+            // 第一行再向上：回到列表上方的推荐按钮，避免空间导航直接跳到“收起”。
+            SkipToNextRecommendationButton.Focus();
+            return true;
+        }
+
+        var targetRow = current.Row + (moveDown ? 1 : -1);
+        if (targetRow < 0)
+            return false;
+
+        if (targetRow >= _viewModel.Player.EpisodeRows.Count)
+        {
+            // 最后一行继续向下保持焦点，不跳出面版。
+            return true;
+        }
+
+        FocusEpisodeAt(targetRow, current.Column);
+        return true;
+    }
+
+    private (int Row, int Column)? FindEpisodePosition(EpisodeOptionViewModel episode)
+    {
+        var rows = _viewModel.Player.EpisodeRows;
+        for (var row = 0; row < rows.Count; row++)
+        {
+            var items = rows[row].Items;
+            for (var column = 0; column < items.Count; column++)
+            {
+                if (ReferenceEquals(items[column], episode))
+                    return (row, column);
+            }
+        }
+
+        return null;
+    }
+
+    private void FocusEpisodeAt(int rowIndex, int columnIndex)
+    {
+        var generation = ++_episodeFocusGeneration;
+        _ = FocusEpisodeAtAsync(rowIndex, columnIndex, generation);
+    }
+
+    private async Task FocusEpisodeAtAsync(int rowIndex, int columnIndex, int generation)
+    {
+        if (generation != _episodeFocusGeneration
+            || !_viewModel.Player.IsOpen
+            || !_viewModel.Player.IsDetailsVisible)
+            return;
+
+        var rows = _viewModel.Player.EpisodeRows;
+        if (rowIndex < 0 || rowIndex >= rows.Count)
+            return;
+
+        var items = rows[rowIndex].Items;
+        if (items.Count == 0)
+            return;
+
+        var targetEpisode = items[Math.Clamp(columnIndex, 0, items.Count - 1)];
+        var target = FindEpisodeButton(targetEpisode);
+        if (target is not null)
+        {
+            target.Focus();
+            return;
+        }
+
+        // 目标行尚未被虚拟化容器实现：先滚到该行，等布局完成后再聚焦。
+        PlayerEpisodeList.ScrollIntoView(rowIndex);
+        await Task.Delay(60);
+
+        if (generation != _episodeFocusGeneration
+            || !_viewModel.Player.IsOpen
+            || !_viewModel.Player.IsDetailsVisible)
+            return;
+
+        FindEpisodeButton(targetEpisode)?.Focus();
+    }
 
     private void OnHidePlayerDetailsClick(object? sender, RoutedEventArgs e) => HidePlayerDetails();
 

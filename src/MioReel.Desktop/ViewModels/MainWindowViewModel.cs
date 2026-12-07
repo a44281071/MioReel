@@ -820,14 +820,17 @@ public sealed class MainWindowViewModel : ReactiveObject
         return index < 0 ? -1 : index / ExploreColumnCount;
     }
 
-    public bool ShouldPrefetchExploreForFocus(int focusedItemIndex)
+    /// <summary>
+    /// 焦点进入列表末尾前约一屏（至少两行）时预取下一页。
+    /// 这样用户向下移动时下一页通常已经追加完成，不会走到空行才触发加载；
+    /// 每次加载按三行内容批量补页，正常移动不会每按一次方向键就请求一次。
+    /// </summary>
+    public bool ShouldPrefetchExploreForFocus(int focusedItemIndex, int leadingRows = 2)
     {
         if (!HasMoreCatalog || IsLoadingCatalog || IsLoadingMoreCatalog || ExploreCards.Count == 0)
             return false;
 
-        // 只有焦点进入最后一行时才预取。
-        // 每次加载按三行内容批量补页，因此正常上下移动不会每按一次方向键就触发加载。
-        var triggerDistance = ExploreColumnCount;
+        var triggerDistance = ExploreColumnCount * Math.Max(1, leadingRows);
         return focusedItemIndex >= 0
                && focusedItemIndex >= Math.Max(0, ExploreCards.Count - triggerDistance);
     }
