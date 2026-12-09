@@ -1170,6 +1170,11 @@ public partial class AndroidMainView : UserControl
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
             return;
 
+        // ScrollIntoView 只保证目标行“勉强可见”，通常会把当前集贴到列表底部，
+        // 这样第一次按上下键就会立刻滚动列表。打开详情时把当前集放到中间，
+        // 让上下键先切换可见的分集，而不是看起来只在操作滚动区。
+        CenterEpisodeRow(rowIndex);
+
         target = FindCurrentEpisodeButton();
         if (target is not null)
         {
@@ -1180,6 +1185,34 @@ public partial class AndroidMainView : UserControl
 
         _focusCurrentEpisodePending = false;
         FindFirstEpisodeButton()?.Focus();
+    }
+
+    private void CenterEpisodeRow(int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= _viewModel.Player.EpisodeRows.Count)
+            return;
+
+        var scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
+        if (scrollViewer is null)
+            return;
+
+        var row = _viewModel.Player.EpisodeRows[rowIndex];
+        var container = PlayerEpisodeList.GetVisualDescendants()
+            .OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+            .FirstOrDefault(x => ReferenceEquals(x.DataContext, row));
+        if (container is null)
+            return;
+
+        var position = container.TranslatePoint(new Point(0, 0), scrollViewer);
+        if (position is null)
+            return;
+
+        var targetTop = scrollViewer.Offset.Y + position.Value.Y;
+        var centered = targetTop - Math.Max(0, scrollViewer.Viewport.Height - container.Bounds.Height) / 2;
+        var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+        scrollViewer.Offset = new Vector(
+            scrollViewer.Offset.X,
+            Math.Clamp(centered, 0, maxOffset));
     }
 
     private Avalonia.Controls.Button? FindCurrentEpisodeButton() =>

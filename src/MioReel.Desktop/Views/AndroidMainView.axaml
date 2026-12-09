@@ -71,6 +71,11 @@
       <Setter Property="Foreground" Value="#160A0E" />
       <Setter Property="BorderBrush" Value="#FDA4AF" />
     </Style>
+    <!-- 当前播放集用粉色填充；遥控焦点再用白色粗边标出，两者不能混在一起。 -->
+    <Style Selector="Button.tv-episode:focus">
+      <Setter Property="BorderBrush" Value="#F8FAFC" />
+      <Setter Property="BorderThickness" Value="3" />
+    </Style>
     <Style Selector="TextBlock.tv-h1">
       <Setter Property="FontSize" Value="30" />
       <Setter Property="FontWeight" Value="Bold" />
@@ -482,7 +487,7 @@
               <Border Background="#111722" BorderBrush="#1F2937" BorderThickness="1" CornerRadius="12" Padding="20">
                 <StackPanel Spacing="8">
                   <TextBlock Text="遥控器操作" Classes="tv-h2" />
-                  <TextBlock Text="播放页默认全屏 · 左右键快退/快进 10 秒 · 确定键展开右侧详情与选集 · 详情展开后左右键在面板内移动 · 10 秒无操作自动收起 · 上下键暂不响应"
+                  <TextBlock Text="播放页默认全屏 · 左右键快退/快进 10 秒 · 确定键展开右侧详情与选集 · 详情展开后上下键切换分集、左右键在面板内移动 · 10 秒无操作自动收起"
                              Classes="tv-muted" TextWrapping="Wrap" />
                   <TextBlock Text="返回键先收起详情，再退出播放；媒体键支持播放/暂停、上一集、下一集；详情中可直接跳到下一个推荐视频。" Classes="tv-muted" TextWrapping="Wrap" />
                 </StackPanel>
