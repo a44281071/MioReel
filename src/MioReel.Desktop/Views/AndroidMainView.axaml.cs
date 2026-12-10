@@ -484,10 +484,10 @@ public partial class AndroidMainView : UserControl
             return true;
         }
 
-        // 焦点暂时落在虚拟化列表容器上时，向上回到分类行，向下回到第一张卡片。
-        if (focused is Visual visual
-            && (ReferenceEquals(visual, ExploreVirtualizedList)
-                || ExploreVirtualizedList.IsVisualAncestorOf(visual)))
+        // 首页只有按钮是真正的交互目标；如果焦点落到列表容器、滚动区或
+        // 其他非按钮空白位置，上下键先恢复到分类行/第一张卡片，避免方向键失效。
+        if (focused is not Avalonia.Controls.Button
+            && (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>() is null)
         {
             if (!moveDown)
             {
@@ -497,6 +497,8 @@ public partial class AndroidMainView : UserControl
 
             if (_viewModel.ExploreCards.Count > 0)
                 FocusExploreCardAt(0);
+            else
+                FocusSelectedHomeTab();
             return true;
         }
 
@@ -765,6 +767,21 @@ public partial class AndroidMainView : UserControl
             && _viewModel.IsExploreActive)
         {
             var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+            if ((e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
+                    or Keycode.DpadLeft or Keycode.DpadRight)
+                && (focused is null
+                    || (focused is not Avalonia.Controls.Button
+                        && focused.FindAncestorOfType<Avalonia.Controls.Button>() is null)))
+            {
+                // 首页只有按钮是有效焦点；焦点落到根容器/滚动区/空白处时，
+                // 任意方向键都先恢复到分类行或第一张卡片，避免遥控失灵。
+                if (e.KeyCode == Keycode.DpadDown && _viewModel.ExploreCards.Count > 0)
+                    FocusExploreCardAt(0);
+                else
+                    FocusSelectedHomeTab();
+                return true;
+            }
+
             if (focused is not null)
             {
                 if (e.KeyCode == Keycode.DpadDown && TopNavBar.IsVisualAncestorOf(focused))

@@ -173,6 +173,7 @@
             </StackPanel>
 
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          Focusable="False"
                           IsVisible="{Binding IsRankingHome}">
               <ItemsControl ItemsSource="{Binding RankingBoards}">
                 <ItemsControl.ItemsPanel>
@@ -288,7 +289,7 @@
           </ItemsControl>
 
           <Grid Grid.Row="2" Margin="0,14,0,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
               <ItemsControl ItemsSource="{Binding SearchRows}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
@@ -334,7 +335,7 @@
             <TextBlock Text="浏览历史" Classes="tv-h1" />
             <Button Grid.Column="1" Classes="tv" Content="清空历史" Command="{Binding ClearHistoryCommand}" />
           </Grid>
-          <ScrollViewer Grid.Row="1" Margin="0,14,0,0" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer Grid.Row="1" Margin="0,14,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel Spacing="18">
               <StackPanel IsVisible="{Binding HasTodayHistory}" Spacing="10">
                 <TextBlock Text="今天" Classes="tv-h2" />
@@ -404,7 +405,7 @@
                       CommandParameter="done" />
             </StackPanel>
           </Grid>
-          <ScrollViewer Grid.Row="1" Margin="0,14,0,0" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer Grid.Row="1" Margin="0,14,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
             <Panel>
               <ItemsControl ItemsSource="{Binding VisibleDownloads}">
               <ItemsControl.ItemTemplate>
@@ -445,7 +446,7 @@
         <!-- Settings -->
         <Grid IsVisible="{Binding IsSettingsActive}" RowDefinitions="Auto,*">
           <TextBlock Text="设置" Classes="tv-h1" />
-          <ScrollViewer Grid.Row="1" Margin="0,16,0,0" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer Grid.Row="1" Margin="0,16,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel Spacing="14" MaxWidth="900" HorizontalAlignment="Left">
               <Border Background="#111722" BorderBrush="#1F2937" BorderThickness="1" CornerRadius="12" Padding="20">
                 <StackPanel Spacing="10">
