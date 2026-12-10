@@ -499,11 +499,13 @@
     </Grid>
 
     <!-- Player page: full-screen video by default, OK opens details on the right. -->
+    <!-- 详情打开时整页容器不能再抢焦点，否则焦点会落在“整个详情”上，
+         遥控上下键无法回到分集按钮；收起详情后再恢复整页焦点。 -->
     <Grid x:Name="PlayerRoot"
           IsVisible="{Binding Player.IsOpen}"
           Background="#000000"
           ColumnDefinitions="*,Auto"
-          Focusable="True">
+          Focusable="{Binding !Player.IsDetailsVisible}">
       <Grid x:Name="PlayerVideoStage" Grid.Column="0" ClipToBounds="True">
         <controls:DramaCoverControl Drama="{Binding Player.CurrentDrama}"
                                     BlurRadius="18" ShowBadges="False" ShowTextOverlay="False"

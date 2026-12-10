@@ -832,6 +832,21 @@ public partial class AndroidMainView : UserControl
 
         if (_viewModel.Player.IsDetailsVisible)
         {
+            if (e.Action == KeyEventActions.Down)
+            {
+                var currentFocus = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+
+                // 整页容器/滚动区一旦拿到焦点，任何方向键都先回到当前集，
+                // 避免用户卡在“整个详情”上。
+                if ((e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
+                        or Keycode.DpadLeft or Keycode.DpadRight
+                        or Keycode.DpadCenter or Keycode.Enter)
+                    && ShouldRecoverEpisodeFocus(currentFocus))
+                {
+                    return RecoverEpisodeFocus();
+                }
+            }
+
             // 详情面板打开时，左右键交给 Avalonia 在面板内移动焦点，
             // 不再触发快退/快进；上下键也用于面板内导航。
             if (e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
@@ -1122,9 +1137,13 @@ public partial class AndroidMainView : UserControl
         }
 
         // 集数还没从接口返回时不要先把焦点丢到“收起”等按钮上，
-        // 等 EpisodeRows 更新后再定位当前集。
+        // 等 EpisodeRows 更新后再定位当前集；期间先停在推荐按钮上，
+        // 避免焦点落到整页容器后上下键失效。
         if (_viewModel.Player.Episodes.Count == 0)
+        {
+            SkipToNextRecommendationButton.Focus();
             return;
+        }
 
         var target = FindCurrentEpisodeButton();
         if (target is not null)
@@ -1153,7 +1172,11 @@ public partial class AndroidMainView : UserControl
         if (rowIndex < 0)
         {
             _focusCurrentEpisodePending = false;
-            FindFirstEpisodeButton()?.Focus();
+            var first = FindFirstEpisodeButton();
+            if (first is not null)
+                first.Focus();
+            else
+                SkipToNextRecommendationButton.Focus();
             return;
         }
 
@@ -1184,7 +1207,11 @@ public partial class AndroidMainView : UserControl
         }
 
         _focusCurrentEpisodePending = false;
-        FindFirstEpisodeButton()?.Focus();
+        var fallback = FindFirstEpisodeButton();
+        if (fallback is not null)
+            fallback.Focus();
+        else
+            SkipToNextRecommendationButton.Focus();
     }
 
     private void CenterEpisodeRow(int rowIndex)
@@ -1245,7 +1272,13 @@ public partial class AndroidMainView : UserControl
             ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
         if (button?.DataContext is not EpisodeOptionViewModel episode
             || !PlayerEpisodeList.IsVisualAncestorOf(button))
+        {
+            // 触控/鼠标点到空白处时焦点可能落到整页容器或滚动区，
+            // 这时上下键必须把焦点拉回当前集，不能困在“整个详情”上。
+            if (ShouldRecoverEpisodeFocus(focused))
+                return RecoverEpisodeFocus();
             return false;
+        }
 
         var position = FindEpisodePosition(episode);
         if (position is not { } current)
@@ -1269,6 +1302,41 @@ public partial class AndroidMainView : UserControl
         }
 
         FocusEpisodeAt(targetRow, current.Column);
+        return true;
+    }
+
+    private bool ShouldRecoverEpisodeFocus(IInputElement? focused)
+    {
+        // 焦点在普通按钮（上一集/下一集/收起等）时交给空间导航，
+        // 不要抢走这些按钮之间的上下移动。
+        if (focused is Avalonia.Controls.Button)
+            return false;
+
+        var visual = focused as Visual;
+        if (visual?.FindAncestorOfType<Avalonia.Controls.Button>() is not null)
+            return false;
+
+        if (focused is null || ReferenceEquals(focused, PlayerRoot))
+            return true;
+
+        if (focused is ScrollViewer)
+            return true;
+
+        return visual is not null && PlayerDetailsPanel.IsVisualAncestorOf(visual);
+    }
+
+    private bool RecoverEpisodeFocus()
+    {
+        var episode = _viewModel.Player.Episodes.FirstOrDefault(x => x.IsCurrent)
+            ?? _viewModel.Player.Episodes.FirstOrDefault();
+        var position = episode is null ? null : FindEpisodePosition(episode);
+        if (position is { } current)
+        {
+            FocusEpisodeAt(current.Row, current.Column);
+            return true;
+        }
+
+        SkipToNextRecommendationButton.Focus();
         return true;
     }
 

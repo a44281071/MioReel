@@ -318,6 +318,7 @@
     <Setter Property="Template">
       <ControlTemplate TargetType="ItemsControl">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False"
                       Padding="{TemplateBinding Padding}">
           <ItemsPresenter ItemsPanel="{TemplateBinding ItemsPanel}" />
         </ScrollViewer>
