@@ -54,7 +54,6 @@ public partial class AndroidMainView : UserControl
     private Vector? _loadFocusOffset;
     private bool _exploreUserMovedDuringLoad;
     private int _exploreLoadGeneration;
-    private int _episodeFocusGeneration;
     private bool _backExitArmed;
 
     private void CancelPendingExploreFocusRestore()
@@ -928,7 +927,6 @@ public partial class AndroidMainView : UserControl
                     _focusCurrentEpisodePending = false;
                     _recommendationFocusPending = false;
                     _recommendationFocusUserMoved = false;
-                    _episodeFocusGeneration++;
                     _recommendationFocusTimeout.Stop();
                     _playerDetailsHideTimer.Stop();
                     MediaPlayer.Stop();
@@ -1127,7 +1125,6 @@ public partial class AndroidMainView : UserControl
         _recommendationFocusPending = false;
         _recommendationFocusUserMoved = false;
         _recommendationFocusTimeout.Stop();
-        _episodeFocusGeneration++;
         _viewModel.Player.HideDetails();
         PlayerRoot.Focus();
     }
@@ -1375,15 +1372,7 @@ public partial class AndroidMainView : UserControl
 
     private void FocusEpisodeAt(int rowIndex, int columnIndex)
     {
-        var generation = ++_episodeFocusGeneration;
-        _ = FocusEpisodeAtAsync(rowIndex, columnIndex, generation);
-    }
-
-    private async Task FocusEpisodeAtAsync(int rowIndex, int columnIndex, int generation)
-    {
-        if (generation != _episodeFocusGeneration
-            || !_viewModel.Player.IsOpen
-            || !_viewModel.Player.IsDetailsVisible)
+        if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
             return;
 
         var rows = _viewModel.Player.EpisodeRows;
@@ -1396,22 +1385,17 @@ public partial class AndroidMainView : UserControl
 
         var targetEpisode = items[Math.Clamp(columnIndex, 0, items.Count - 1)];
         var target = FindEpisodeButton(targetEpisode);
-        if (target is not null)
+        if (target is null)
         {
-            target.Focus();
-            return;
+            // 目标行尚未被虚拟化容器实现。这里必须同步完成布局再聚焦：
+            // 如果先滚动再异步等待，连续按上下键时旧焦点会被虚拟化回收，
+            // 下一次按键就会把焦点拉回当前播放集，表现为光标跳变/归位。
+            PlayerEpisodeList.ScrollIntoView(rowIndex);
+            PlayerEpisodeList.UpdateLayout();
+            target = FindEpisodeButton(targetEpisode);
         }
 
-        // 目标行尚未被虚拟化容器实现：先滚到该行，等布局完成后再聚焦。
-        PlayerEpisodeList.ScrollIntoView(rowIndex);
-        await Task.Delay(60);
-
-        if (generation != _episodeFocusGeneration
-            || !_viewModel.Player.IsOpen
-            || !_viewModel.Player.IsDetailsVisible)
-            return;
-
-        FindEpisodeButton(targetEpisode)?.Focus();
+        target?.Focus();
     }
 
     private void OnHidePlayerDetailsClick(object? sender, RoutedEventArgs e) => HidePlayerDetails();
