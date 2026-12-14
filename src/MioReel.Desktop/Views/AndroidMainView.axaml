@@ -51,31 +51,6 @@
       <Setter Property="BorderBrush" Value="#FB7185" />
       <Setter Property="BorderThickness" Value="3" />
     </Style>
-    <Style Selector="Button.tv-card-compact">
-      <Setter Property="Width" Value="118" />
-      <Setter Property="Padding" Value="4" />
-    </Style>
-    <Style Selector="Button.tv-episode">
-      <Setter Property="Background" Value="#171D29" />
-      <Setter Property="Foreground" Value="#F8FAFC" />
-      <Setter Property="BorderBrush" Value="#2A3346" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="Width" Value="58" />
-      <Setter Property="Height" Value="44" />
-      <Setter Property="FontSize" Value="16" />
-    </Style>
-    <Style Selector="Button.tv-episode.active">
-      <Setter Property="Background" Value="#FB7185" />
-      <Setter Property="Foreground" Value="#160A0E" />
-      <Setter Property="BorderBrush" Value="#FDA4AF" />
-    </Style>
-    <!-- 当前播放集用粉色填充；遥控焦点再用白色粗边标出，两者不能混在一起。 -->
-    <Style Selector="Button.tv-episode:focus">
-      <Setter Property="BorderBrush" Value="#F8FAFC" />
-      <Setter Property="BorderThickness" Value="3" />
-    </Style>
     <Style Selector="TextBlock.tv-h1">
       <Setter Property="FontSize" Value="30" />
       <Setter Property="FontWeight" Value="Bold" />
@@ -208,29 +183,9 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Button Classes="tv-card tv-card-compact" Margin="0,0,8,8"
-                                Command="{Binding $parent[UserControl].DataContext.OpenDramaCommand}"
-                                CommandParameter="{Binding}">
-                          <StackPanel Width="105" Spacing="4">
-                            <Grid Width="105" Height="140">
-                              <controls:DramaCoverControl Width="105" Height="140"
-                                                          Drama="{Binding Drama}"
-                                                          CornerRadius="8"
-                                                          ShowBadges="False"
-                                                          ShowTextOverlay="False" />
-                              <Border VerticalAlignment="Bottom" Background="#B0000000"
-                                      CornerRadius="0,0,8,8" Padding="4,2">
-                                <TextBlock Text="{Binding StatusLabel}" FontSize="10"
-                                           Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                              </Border>
-                            </Grid>
-                            <!-- 卡片标题超出宽度时，在卡片获得焦点后滚动展示完整名称。 -->
-                            <controls:MarqueeText Width="105">
-                              <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
-                                         TextWrapping="NoWrap" TextTrimming="None" />
-                            </controls:MarqueeText>
-                          </StackPanel>
-                        </Button>
+                        <controls:DramaCard Margin="0,0,8,8"
+                                            Command="{Binding $parent[UserControl].DataContext.OpenDramaCommand}"
+                                            CommandParameter="{Binding}" />
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
@@ -587,10 +542,11 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Button Classes="tv-episode" Classes.active="{Binding IsCurrent}"
-                                Margin="0,0,8,8" Content="{Binding Label}"
-                                Command="{Binding $parent[UserControl].DataContext.Player.SelectEpisodeCommand}"
-                                CommandParameter="{Binding}" />
+                        <controls:EpisodeCell Margin="0,0,8,8"
+                                              Label="{Binding Label}"
+                                              IsCurrent="{Binding IsCurrent}"
+                                              Command="{Binding $parent[UserControl].DataContext.Player.SelectEpisodeCommand}"
+                                              CommandParameter="{Binding}" />
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>

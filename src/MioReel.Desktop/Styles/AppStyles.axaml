@@ -326,7 +326,7 @@
     </Setter>
     <Setter Property="ItemsPanel">
       <ItemsPanelTemplate>
-        <VirtualizingStackPanel />
+        <VirtualizingStackPanel CacheLength="1" />
       </ItemsPanelTemplate>
     </Setter>
   </Style>

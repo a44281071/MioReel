@@ -10,6 +10,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Microsoft.Extensions.DependencyInjection;
+using MioReel.Desktop.Controls;
 using MioReel.Desktop.Services;
 using MioReel.Desktop.ViewModels;
 using ReactiveUI.Primitives;
@@ -129,6 +130,22 @@ public partial class AndroidMainView : UserControl
     }
 
     public static AndroidMainView? Current { get; private set; }
+
+    private static DramaCard? GetDramaCard(object? focused) =>
+        focused as DramaCard ?? (focused as Visual)?.FindAncestorOfType<DramaCard>();
+
+    private static EpisodeCell? GetEpisodeCell(object? focused) =>
+        focused as EpisodeCell ?? (focused as Visual)?.FindAncestorOfType<EpisodeCell>();
+
+    private static bool IsActionElement(object? focused)
+    {
+        if (focused is Avalonia.Controls.Button or TvActionControl)
+            return true;
+
+        var visual = focused as Visual;
+        return visual?.FindAncestorOfType<Avalonia.Controls.Button>() is not null
+               || visual?.FindAncestorOfType<TvActionControl>() is not null;
+    }
 
     private void OnAttached()
     {
@@ -273,8 +290,7 @@ public partial class AndroidMainView : UserControl
         {
             // 列表内部控件（卡片或虚拟化容器）获得焦点时记住当前剧集；
             // 容器回收/重建期间焦点可能暂时落到列表本身，此时不能丢掉记录。
-            if ((focused as Avalonia.Controls.Button
-                 ?? focused.FindAncestorOfType<Avalonia.Controls.Button>())?.DataContext is DramaCardViewModel card)
+            if (GetDramaCard(focused)?.DataContext is DramaCardViewModel card)
             {
                 _focusedExploreSeriesId = card.Drama.SeriesId;
 
@@ -334,14 +350,13 @@ public partial class AndroidMainView : UserControl
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
         // 只要焦点仍在某张卡片上（包括用户已经用方向键移到下一张），
         // 就不要把焦点抢回旧卡片；恢复只针对焦点暂时落到列表容器/空的情况。
-        var focusedButton = focused as Avalonia.Controls.Button
-            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
-        if (focusedButton?.DataContext is DramaCardViewModel
-            && ExploreVirtualizedList.IsVisualAncestorOf(focusedButton))
+        var focusedCard = GetDramaCard(focused);
+        if (focusedCard?.DataContext is DramaCardViewModel
+            && ExploreVirtualizedList.IsVisualAncestorOf(focusedCard))
             return;
 
         var target = ExploreVirtualizedList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<DramaCard>()
             .FirstOrDefault(x => x.DataContext is DramaCardViewModel card
                                  && string.Equals(card.Drama.SeriesId, seriesId, StringComparison.Ordinal));
         target?.Focus();
@@ -413,17 +428,16 @@ public partial class AndroidMainView : UserControl
     private string? GetFocusedExploreSeriesId()
     {
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        var button = focused as Avalonia.Controls.Button
-            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
-        if (button?.DataContext is DramaCardViewModel card
-            && ExploreVirtualizedList.IsVisualAncestorOf(button))
-            return card.Drama.SeriesId;
+        var card = GetDramaCard(focused);
+        if (card?.DataContext is DramaCardViewModel focusedCard
+            && ExploreVirtualizedList.IsVisualAncestorOf(card))
+            return focusedCard.Drama.SeriesId;
         return null;
     }
 
-    private Avalonia.Controls.Button? FindExploreCardButton(string seriesId) =>
+    private DramaCard? FindExploreCardButton(string seriesId) =>
         ExploreVirtualizedList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<DramaCard>()
             .FirstOrDefault(x => x.DataContext is DramaCardViewModel card
                                  && string.Equals(card.Drama.SeriesId, seriesId, StringComparison.Ordinal));
 
@@ -433,11 +447,10 @@ public partial class AndroidMainView : UserControl
             return false;
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        var button = focused as Avalonia.Controls.Button
-            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+        var cardControl = GetDramaCard(focused);
 
-        if (button?.DataContext is DramaCardViewModel card
-            && ExploreVirtualizedList.IsVisualAncestorOf(button))
+        if (cardControl?.DataContext is DramaCardViewModel card
+            && ExploreVirtualizedList.IsVisualAncestorOf(cardControl))
         {
             var index = _viewModel.FindExploreItemIndex(card.Drama.SeriesId);
             if (index < 0)
@@ -476,17 +489,15 @@ public partial class AndroidMainView : UserControl
                 return true;
             }
 
-            // 分页检查必须等目标卡片真正拿到焦点后再做。
-            // 目标行尚未实现时 FocusExploreCardAt 会先滚动再异步聚焦，
-            // 若提前检查，焦点可能正处于 null，导致最后一行漏触发加载。
+            // 分页检查必须等目标卡片真正拿到焦点后再做，
+            // 否则最后一行可能漏触发加载。
             FocusExploreCardAt(target, prefetchAfterFocus: moveDown);
             return true;
         }
 
-        // 首页只有按钮是真正的交互目标；如果焦点落到列表容器、滚动区或
-        // 其他非按钮空白位置，上下键先恢复到分类行/第一张卡片，避免方向键失效。
-        if (focused is not Avalonia.Controls.Button
-            && (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>() is null)
+        // 首页只有按钮/卡片是真正的交互目标；如果焦点落到列表容器、滚动区或
+        // 其他非交互空白位置，上下键先恢复到分类行/第一张卡片，避免方向键失效。
+        if (!IsActionElement(focused))
         {
             if (!moveDown)
             {
@@ -504,7 +515,7 @@ public partial class AndroidMainView : UserControl
         return false;
     }
 
-    private async void FocusExploreCardAt(int index, bool prefetchAfterFocus = false)
+    private void FocusExploreCardAt(int index, bool prefetchAfterFocus = false)
     {
         if (index < 0 || index >= _viewModel.ExploreCards.Count)
             return;
@@ -520,24 +531,51 @@ public partial class AndroidMainView : UserControl
         }
 
         var target = FindExploreCardButton(seriesId);
-        if (target is not null)
+        if (target is null)
         {
-            target.Focus();
-            if (prefetchAfterFocus)
-                QueueExplorePrefetchCheck();
+            var rowIndex = index / _viewModel.ExploreColumnCount;
+            ScrollExploreToRow(rowIndex);
+            ExploreVirtualizedList.UpdateLayout();
+            target = FindExploreCardButton(seriesId);
+            if (target is null)
+            {
+                ExploreVirtualizedList.ScrollIntoView(rowIndex);
+                ExploreVirtualizedList.UpdateLayout();
+                target = FindExploreCardButton(seriesId);
+            }
+        }
+
+        target?.Focus();
+        if (prefetchAfterFocus)
+            QueueExplorePrefetchCheck();
+    }
+
+    private void ScrollExploreToRow(int rowIndex)
+    {
+        _exploreScrollViewer ??= ExploreVirtualizedList.FindDescendantOfType<ScrollViewer>();
+        var scrollViewer = _exploreScrollViewer;
+        if (scrollViewer is null || _viewModel.ExploreRows.Count == 0)
+        {
+            ExploreVirtualizedList.ScrollIntoView(rowIndex);
             return;
         }
 
-        var rowIndex = index / _viewModel.ExploreColumnCount;
-        ExploreVirtualizedList.ScrollIntoView(rowIndex);
-        await Task.Delay(50);
-
-        if (_viewModel.Player.IsOpen || !_viewModel.IsExploreActive)
+        // 首页每行高度一致，直接设置偏移比 ScrollIntoView 少一次内部布局循环。
+        // ScrollIntoView 在行级虚拟化下会先测量/排列目标行再纠正滚动位置，
+        // 遥控连续按键时这部分开销会直接表现为掉帧。
+        var rowHeight = scrollViewer.Extent.Height / _viewModel.ExploreRows.Count;
+        if (rowHeight <= 1)
+        {
+            ExploreVirtualizedList.ScrollIntoView(rowIndex);
             return;
+        }
 
-        FindExploreCardButton(seriesId)?.Focus();
-        if (prefetchAfterFocus)
-            QueueExplorePrefetchCheck();
+        var rowTop = rowIndex * rowHeight;
+        var targetOffset = rowTop - Math.Max(0, (scrollViewer.Viewport.Height - rowHeight) / 2);
+        var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+        scrollViewer.Offset = new Vector(
+            scrollViewer.Offset.X,
+            Math.Clamp(targetOffset, 0, maxOffset));
     }
 
     private void QueueExplorePrefetchCheck()
@@ -563,8 +601,7 @@ public partial class AndroidMainView : UserControl
 
         // 只根据当前焦点所在行判断，不再由方向键或滚动事件直接触发加载。
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        var card = focused as Avalonia.Controls.Button
-                   ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
+        var card = GetDramaCard(focused);
         if (card?.DataContext is not DramaCardViewModel focusedCard)
             return;
 
@@ -608,7 +645,7 @@ public partial class AndroidMainView : UserControl
             return fallback;
 
         var card = ExploreVirtualizedList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<DramaCard>()
             .FirstOrDefault(x => x.DataContext is DramaCardViewModel
                                  && ExploreVirtualizedList.IsVisualAncestorOf(x)
                                  && x.Bounds.Height > 0);
@@ -768,11 +805,9 @@ public partial class AndroidMainView : UserControl
             var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
             if ((e.KeyCode is Keycode.DpadUp or Keycode.DpadDown
                     or Keycode.DpadLeft or Keycode.DpadRight)
-                && (focused is null
-                    || (focused is not Avalonia.Controls.Button
-                        && focused.FindAncestorOfType<Avalonia.Controls.Button>() is null)))
+                && !IsActionElement(focused))
             {
-                // 首页只有按钮是有效焦点；焦点落到根容器/滚动区/空白处时，
+                // 首页只有按钮/卡片是有效焦点；焦点落到根容器/滚动区/空白处时，
                 // 任意方向键都先恢复到分类行或第一张卡片，避免遥控失灵。
                 if (e.KeyCode == Keycode.DpadDown && _viewModel.ExploreCards.Count > 0)
                     FocusExploreCardAt(0);
@@ -1136,7 +1171,7 @@ public partial class AndroidMainView : UserControl
             _playerDetailsHideTimer.Start();
     }
 
-    private async void FocusCurrentPlayerEpisode()
+    private void FocusCurrentPlayerEpisode()
     {
         if (_recommendationFocusPending)
         {
@@ -1194,10 +1229,10 @@ public partial class AndroidMainView : UserControl
             return;
         }
 
-        // ItemsControl 自带 ScrollIntoView，会驱动虚拟化面板实现目标行，
-        // 比按行高估算偏移更可靠（集数行高度可能随字体/缩放变化）。
-        PlayerEpisodeList.ScrollIntoView(rowIndex);
-        await Task.Delay(80);
+        // 直接按行高滚动并同步完成布局，避免 ScrollIntoView/异步等待导致
+        // 打开详情时先卡一下，也避免焦点在等待期间被虚拟化回收。
+        ScrollEpisodeToRow(rowIndex);
+        PlayerEpisodeList.UpdateLayout();
         if (_recommendationFocusPending)
         {
             _focusCurrentEpisodePending = false;
@@ -1207,9 +1242,8 @@ public partial class AndroidMainView : UserControl
         if (!_viewModel.Player.IsOpen || !_viewModel.Player.IsDetailsVisible)
             return;
 
-        // ScrollIntoView 只保证目标行“勉强可见”，通常会把当前集贴到列表底部，
-        // 这样第一次按上下键就会立刻滚动列表。打开详情时把当前集放到中间，
-        // 让上下键先切换可见的分集，而不是看起来只在操作滚动区。
+        // 初次定位后把当前集所在行放到列表中间，这样打开详情后
+        // 上/下键能立即切换可见的分集，而不是只能看到半格。
         CenterEpisodeRow(rowIndex);
 
         target = FindCurrentEpisodeButton();
@@ -1226,6 +1260,31 @@ public partial class AndroidMainView : UserControl
             fallback.Focus();
         else
             SkipToNextRecommendationButton.Focus();
+    }
+
+    private void ScrollEpisodeToRow(int rowIndex)
+    {
+        var scrollViewer = PlayerEpisodeList.FindDescendantOfType<ScrollViewer>();
+        var rows = _viewModel.Player.EpisodeRows;
+        if (scrollViewer is null || rows.Count == 0)
+        {
+            PlayerEpisodeList.ScrollIntoView(rowIndex);
+            return;
+        }
+
+        var rowHeight = scrollViewer.Extent.Height / rows.Count;
+        if (rowHeight <= 1)
+        {
+            PlayerEpisodeList.ScrollIntoView(rowIndex);
+            return;
+        }
+
+        var rowTop = rowIndex * rowHeight;
+        var targetOffset = rowTop - Math.Max(0, (scrollViewer.Viewport.Height - rowHeight) / 2);
+        var maxOffset = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+        scrollViewer.Offset = new Vector(
+            scrollViewer.Offset.X,
+            Math.Clamp(targetOffset, 0, maxOffset));
     }
 
     private void CenterEpisodeRow(int rowIndex)
@@ -1256,25 +1315,25 @@ public partial class AndroidMainView : UserControl
             Math.Clamp(centered, 0, maxOffset));
     }
 
-    private Avalonia.Controls.Button? FindCurrentEpisodeButton() =>
+    private EpisodeCell? FindCurrentEpisodeButton() =>
         PlayerDetailsPanel.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<EpisodeCell>()
             .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel { IsCurrent: true });
 
-    private Avalonia.Controls.Button? FindFirstEpisodeButton() =>
+    private EpisodeCell? FindFirstEpisodeButton() =>
         PlayerEpisodeList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<EpisodeCell>()
             .FirstOrDefault(x => x.DataContext is EpisodeOptionViewModel);
 
-    private Avalonia.Controls.Button? FindEpisodeButton(EpisodeOptionViewModel episode) =>
+    private EpisodeCell? FindEpisodeButton(EpisodeOptionViewModel episode) =>
         PlayerEpisodeList.GetVisualDescendants()
-            .OfType<Avalonia.Controls.Button>()
+            .OfType<EpisodeCell>()
             .FirstOrDefault(x => ReferenceEquals(x.DataContext, episode));
 
     /// <summary>
-    /// 分集列表按每行 5 个按钮构成网格。虚拟化只会实现屏幕附近的行，
+    /// 分集列表按每行 5 个单元格构成网格。虚拟化只会实现屏幕附近的行，
     /// 默认空间导航在下一行尚未实现时会失败或跳出面板；这里显式计算目标行，
-    /// 必要时先用 ScrollIntoView 让虚拟化容器创建目标行再聚焦。
+    /// 必要时先按行高滚动并同步布局，再聚焦目标单元格。
     /// </summary>
     private bool HandleEpisodeVerticalKey(bool moveDown)
     {
@@ -1282,10 +1341,9 @@ public partial class AndroidMainView : UserControl
             return false;
 
         var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-        var button = focused as Avalonia.Controls.Button
-            ?? (focused as Visual)?.FindAncestorOfType<Avalonia.Controls.Button>();
-        if (button?.DataContext is not EpisodeOptionViewModel episode
-            || !PlayerEpisodeList.IsVisualAncestorOf(button))
+        var cell = GetEpisodeCell(focused);
+        if (cell?.DataContext is not EpisodeOptionViewModel episode
+            || !PlayerEpisodeList.IsVisualAncestorOf(cell))
         {
             // 触控/鼠标点到空白处时焦点可能落到整页容器或滚动区，
             // 这时上下键必须把焦点拉回当前集，不能困在“整个详情”上。
@@ -1321,13 +1379,9 @@ public partial class AndroidMainView : UserControl
 
     private bool ShouldRecoverEpisodeFocus(IInputElement? focused)
     {
-        // 焦点在普通按钮（上一集/下一集/收起等）时交给空间导航，
-        // 不要抢走这些按钮之间的上下移动。
-        if (focused is Avalonia.Controls.Button)
-            return false;
-
-        var visual = focused as Visual;
-        if (visual?.FindAncestorOfType<Avalonia.Controls.Button>() is not null)
+        // 焦点在普通按钮/分集单元格（上一集/下一集/收起等）时交给空间导航，
+        // 不要抢走这些控件之间的上下移动。
+        if (IsActionElement(focused))
             return false;
 
         if (focused is null || ReferenceEquals(focused, PlayerRoot))
@@ -1336,6 +1390,7 @@ public partial class AndroidMainView : UserControl
         if (focused is ScrollViewer)
             return true;
 
+        var visual = focused as Visual;
         return visual is not null && PlayerDetailsPanel.IsVisualAncestorOf(visual);
     }
 
@@ -1387,12 +1442,17 @@ public partial class AndroidMainView : UserControl
         var target = FindEpisodeButton(targetEpisode);
         if (target is null)
         {
-            // 目标行尚未被虚拟化容器实现。这里必须同步完成布局再聚焦：
-            // 如果先滚动再异步等待，连续按上下键时旧焦点会被虚拟化回收，
-            // 下一次按键就会把焦点拉回当前播放集，表现为光标跳变/归位。
-            PlayerEpisodeList.ScrollIntoView(rowIndex);
+            // 目标行尚未被虚拟化容器实现。直接按行高设置滚动偏移，
+            // 避免 ScrollIntoView 在行级虚拟化下反复测量/纠正造成掉帧。
+            ScrollEpisodeToRow(rowIndex);
             PlayerEpisodeList.UpdateLayout();
             target = FindEpisodeButton(targetEpisode);
+            if (target is null)
+            {
+                PlayerEpisodeList.ScrollIntoView(rowIndex);
+                PlayerEpisodeList.UpdateLayout();
+                target = FindEpisodeButton(targetEpisode);
+            }
         }
 
         target?.Focus();
